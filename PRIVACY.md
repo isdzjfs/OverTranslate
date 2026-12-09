@@ -2,7 +2,7 @@
 
 
 
-_Last updated: 2026-10-16_
+_Last updated: 2026-08-21_
 
 
 
@@ -46,9 +46,15 @@ Depending on the translation provider configured by the user, recognized text ma
 
 
 
-These services may include providers such as Microsoft Translator, Google Translate, OpenAI, or other translation APIs configured by the user.
+These services may include providers such as Microsoft Translator, Bing Translator, Google Translate, Youdao Translate, Tencent Translate (TranSmart), Yandex Translate, DeepL, OpenAI, or other translation APIs configured by the user. Youdao Translate and Tencent Translate are operated from mainland China; text is only sent to them when the user chooses one of them as the translation service.
 
-While Google Translate (Google2) is selected, OverTranslate sends a lightweight connection warmup request to its translation host at startup and approximately every 45 seconds. These requests contain no screenshot, recognized text, or API key. They stop when a different provider is selected or the application exits.
+
+
+OverTranslate sends translation and optional dictionary lookup requests only to the translation provider selected by the user and does not silently fall back to another provider.
+
+
+
+While Google Translate (Beta) is selected (for standard or realtime translation), OverTranslate sends a lightweight connection warmup HEAD request to its translation host (`translate-pa.googleapis.com`) at startup and approximately every 45 seconds. These requests contain no screenshot, recognized text, or API key. They stop when a different provider is selected or the application exits.
 
 
 

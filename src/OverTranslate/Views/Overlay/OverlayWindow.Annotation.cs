@@ -92,6 +92,37 @@ public partial class OverlayWindow
     private Point _eraseLast;
     private bool _eraseTookSomething;
 
+    /// <summary>
+    /// The parts of the rub in progress already done at an earlier size, each with the diameter it
+    /// was done at. The wheel can change the eraser's size mid-rub (#373), and a rub is replayed from
+    /// its record, so each size has to be a record of its own.
+    /// </summary>
+    private readonly List<(List<Point> Points, double Diameter)> _eraseDone = [];
+
+    /// <summary>The wheel while a mark is being made (#373) — see <see cref="MouseWheelHook"/>.</summary>
+    private MouseWheelHook? _wheelHook;
+
+    /// <summary>
+    /// Raised with whole notches when the wheel is turned while a stroke is being drawn or a 文字 box
+    /// is open: the size of the tool in hand is to go up or down by that many steps. Whoever owns the
+    /// size changes it and sets it back here.
+    /// </summary>
+    public event Action<int>? AnnotationSizeWheel;
+
+    /// <summary>Whether the wheel should size the mark now: a stroke in progress, or words being typed.</summary>
+    private bool WheelSizesMark =>
+        _isAnnotating && (_wetPoints is not null || _shapeStart is not null || _erasePoints is not null || _textEditor is not null);
+
+    private void UpdateWheelTaking()
+    {
+        if (_wheelHook is { } hook) hook.IsTaking = WheelSizesMark;
+    }
+
+    private void OnWheelNotches(int notches)
+    {
+        if (WheelSizesMark) AnnotationSizeWheel?.Invoke(notches);
+    }
+
     private readonly InkSurface _ink = new();
 
     private Rect _annotationBounds;
@@ -99,6 +130,21 @@ public partial class OverlayWindow
 
     /// <summary>Where the pointer was last seen over the surface, for the eraser's ring to sit on.</summary>
     private Point? _lastPointer;
+
+    // 文字 (#362): the box being typed into, if one is open, and how the next mark is set.
+    private AnnotationTextEditor? _textEditor;
+    private int _textSizePx = CaptureAnnotationSettings.DefaultTextSize;
+    private bool _textBold;
+    private bool _textItalic;
+    private bool _textUnderline;
+    private bool _textStrikethrough;
+
+    /// <summary>
+    /// Whether a press at this physical point leaves a 文字 mark being typed. For the 標記 panel,
+    /// which this window does not know about: changing the colour or the size is adjusting the words,
+    /// not moving on from them.
+    /// </summary>
+    public Func<Point, bool>? KeepTextEditingOnPress { get; set; }
 
     /// <summary>Raised whenever the marks, or what can be undone, changed.</summary>
     public event EventHandler? AnnotationsChanged;
@@ -186,12 +232,17 @@ public partial class OverlayWindow
         IsHitTestVisible = true;
         AnnotationSurface.Visibility = Visibility.Visible;
         ApplyAnnotationCursor();
+
+        _wheelHook ??= MouseWheelHook.Install(OnWheelNotches);
     }
 
     /// <summary>Gives the pointer back to whatever is underneath. The marks stay on screen.</summary>
     public void EndAnnotating()
     {
         if (!_isAnnotating) return;
+
+        // Typed words are kept, not dropped: turning 標記 off is not the same as Esc on an empty box.
+        FinishText();
         _isAnnotating = false;
 
         AbandonWetStroke();
@@ -200,17 +251,65 @@ public partial class OverlayWindow
         AnnotationSurface.Visibility = Visibility.Collapsed;
         IsHitTestVisible = false;
         WindowStyles.SetClickThrough(this, true);
+
+        _wheelHook?.Dispose();
+        _wheelHook = null;
     }
 
     public void SetAnnotationTool(AnnotationTool tool)
     {
+        // Picking up another tool is moving on from the words, the same as clicking away from them.
+        if (tool != AnnotationTool.Text) FinishText();
+
         _annotationTool = tool;
         ApplyAnnotationCursor();
     }
 
-    public void SetAnnotationColor(Color color) => _annotationColor = color;
+    public void SetAnnotationColor(Color color)
+    {
+        _annotationColor = color;
+        ApplyTextEditorStyle();
+    }
 
-    public void SetAnnotationThickness(double thickness) => _annotationThickness = thickness;
+    /// <summary>How the next 文字 mark is set, and the one being typed if there is one.</summary>
+    /// <param name="sizePx">The em size in physical pixels of the capture.</param>
+    public void SetAnnotationTextStyle(int sizePx, bool bold, bool italic, bool underline, bool strikethrough)
+    {
+        _textSizePx        = sizePx;
+        _textBold          = bold;
+        _textItalic        = italic;
+        _textUnderline     = underline;
+        _textStrikethrough = strikethrough;
+        ApplyTextEditorStyle();
+    }
+
+    /// <summary>The width of the next mark — and of the one being drawn, when the wheel turned during it (#373).</summary>
+    public void SetAnnotationThickness(double thickness)
+    {
+        if (thickness == _annotationThickness) return;
+        double oldDiameter = EraserRadius * 2;
+        _annotationThickness = thickness;
+
+        if (_shapeStart is { } start)
+        {
+            _wetLayer.SetThickness(thickness, null);
+            _wetLayer.ReshapeTo(start, _shapeEnd);
+        }
+        else if (_wetPoints is { } points)
+        {
+            _wetLayer.SetThickness(thickness, points);
+        }
+        else if (_erasePoints is { } rubbed)
+        {
+            // What has been rubbed so far stays at the size it was rubbed at, and the rest of the
+            // rub carries on from here at the new one — starting with the spot under the ring now.
+            _eraseDone.Add((rubbed, oldDiameter));
+            _erasePoints = [_eraseLast];
+            if (_ink.Erase(_eraseLast, _eraseLast, EraserRadius)) _eraseTookSomething = true;
+        }
+
+        RenderEraserRing();
+    }
 
     /// <summary>How see-through the next highlight will be. Ignored by the other two tools.</summary>
     public void SetAnnotationOpacity(double opacity) => _annotationOpacity = opacity;
@@ -262,6 +361,7 @@ public partial class OverlayWindow
         // from, and the pen's nib hides the very pixel it is on.
         AnnotationSurface.Cursor = erasing ? Cursors.None
             : AnnotationStroke.IsShapeTool(_annotationTool) ? Cursors.Cross
+            : _annotationTool == AnnotationTool.Text ? Cursors.IBeam
             : Cursors.Pen;
         if (!erasing) HideEraserRing();
         else RenderEraserRing();
@@ -288,15 +388,32 @@ public partial class OverlayWindow
     private void AnnotationSurface_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (!_isAnnotating) return;
+
+        // A press on the picture while words are being typed only finishes them. Starting the next
+        // box on the same press would leave an empty one wherever the user clicked to be done.
+        if (_textEditor is not null)
+        {
+            FinishText();
+            return;
+        }
+
+        if (_annotationTool == AnnotationTool.Text)
+        {
+            BeginText(e.GetPosition(AnnotationInputCanvas));
+            return;
+        }
+
         AnnotationSurface.CaptureMouse();
         var point = e.GetPosition(AnnotationInputCanvas);
 
         if (_annotationTool == AnnotationTool.Eraser)
         {
             EnsureInkSurface();
+            _eraseDone.Clear();
             _erasePoints = [point];
             _eraseLast = point;
             _eraseTookSomething = _ink.Erase(point, point, EraserRadius);
+            UpdateWheelTaking();
             return;
         }
 
@@ -306,6 +423,7 @@ public partial class OverlayWindow
             _shapeEnd   = point;
             _wetLayer.BeginShape(_annotationColor, _annotationThickness, _annotationTool, point);
             AnnotationCanvas.Children.Add(_wetLayer);
+            UpdateWheelTaking();
             return;
         }
 
@@ -316,6 +434,7 @@ public partial class OverlayWindow
             _annotationTool == AnnotationTool.Highlighter ? PenLineCap.Flat : PenLineCap.Round,
             point);
         AnnotationCanvas.Children.Add(_wetLayer);
+        UpdateWheelTaking();
     }
 
     private void AnnotationSurface_MouseMove(object sender, MouseEventArgs e)
@@ -379,10 +498,12 @@ public partial class OverlayWindow
 
         if (_erasePoints is not null)
         {
-            var path = _erasePoints;
+            List<(List<Point> Points, double Diameter)> parts = [.. _eraseDone, (_erasePoints, EraserRadius * 2)];
             bool took = _eraseTookSomething;
             _erasePoints = null;
+            _eraseDone.Clear();
             _eraseTookSomething = false;
+            UpdateWheelTaking();
 
             // Nothing changed if the drag never met a mark — and a history entry for that would be a
             // press of 復原 that visibly does nothing.
@@ -391,15 +512,16 @@ public partial class OverlayWindow
             // The rub is recorded as a stroke of its own rather than as a change to the strokes it
             // crossed. The picture cannot be stepped backwards, so going back a step repaints it
             // from this list, and a rub has to be one of the things on the list to be repainted —
-            // in its place, so that a mark drawn afterwards is not rubbed out along with it.
-            CommitStrokes([.. CurrentStrokes, new AnnotationStroke
+            // in its place, so that a mark drawn afterwards is not rubbed out along with it. One
+            // stroke per size it was done at, all in the one step, so 復原 takes the whole rub back.
+            CommitStrokes([.. CurrentStrokes, .. parts.Select(part => new AnnotationStroke
             {
                 Tool      = AnnotationTool.Eraser,
                 Color     = Colors.Transparent,
-                Thickness = EraserRadius * 2,
+                Thickness = part.Diameter,
                 Opacity   = 1,
-                Points    = path,
-            }], alreadyPainted: true);
+                Points    = part.Points,
+            })], alreadyPainted: true);
             return;
         }
 
@@ -411,7 +533,9 @@ public partial class OverlayWindow
             // A line by its length, a box by its longer side: a long, flat box is still a deliberate
             // drag, however little it is tall.
             double dx = Math.Abs(shapeEnd.X - shapeStart.X), dy = Math.Abs(shapeEnd.Y - shapeStart.Y);
-            double extent = _annotationTool == AnnotationTool.Line ? Math.Sqrt(dx * dx + dy * dy) : Math.Max(dx, dy);
+            double extent = _annotationTool is AnnotationTool.Line or AnnotationTool.Arrow
+                ? Math.Sqrt(dx * dx + dy * dy)
+                : Math.Max(dx, dy);
             if (extent < MinShapeExtent) return;
 
             var shape = new AnnotationStroke
@@ -468,12 +592,78 @@ public partial class OverlayWindow
         // the only place that happened — so the marks that are still on the list are painted again.
         bool wasRubbing = _erasePoints is not null;
         _erasePoints = null;
+        _eraseDone.Clear();
         _eraseTookSomething = false;
         if (wasRubbing) RedrawAnnotations();
         if (AnnotationSurface.IsMouseCaptured) AnnotationSurface.ReleaseMouseCapture();
+        UpdateWheelTaking();
     }
 
 
+
+    /// <summary>Opens a box for a 文字 mark with its first line starting at <paramref name="point"/>.</summary>
+    private void BeginText(Point point)
+    {
+        var physical = new Point(_physBounds.Left + point.X * _dpiX, _physBounds.Top + point.Y * _dpiY);
+
+        // The surface's own presses are left to the handler above, so that a click on the picture
+        // finishes the words exactly once and does not also open the next box.
+        var editor = new AnnotationTextEditor(p =>
+            _annotationBoundsPhys.Contains(p) || KeepTextEditingOnPress?.Invoke(p) == true);
+        editor.Finished += (_, _) => CommitText(editor);
+        editor.AnchorBounds = _annotationBoundsPhys;
+
+        _textEditor = editor;
+        ApplyTextEditorStyle();
+        editor.ShowAt(physical);
+        UpdateWheelTaking();
+    }
+
+    private void ApplyTextEditorStyle() =>
+        _textEditor?.ApplyStyle(TextFamily, _textSizePx, _annotationColor,
+            _textBold, _textItalic, _textUnderline, _textStrikethrough);
+
+    /// <summary>The words are set in the interface's own font, which is chosen for its language.</summary>
+    private static System.Windows.Media.FontFamily TextFamily =>
+        System.Windows.Application.Current?.TryFindResource("AppFont") as System.Windows.Media.FontFamily
+        ?? new System.Windows.Media.FontFamily("Segoe UI");
+
+    /// <summary>Finishes the words being typed, if any, and lays them down.</summary>
+    public void FinishText() => _textEditor?.Finish();
+
+    /// <summary>
+    /// Lays what was typed into the picture as one mark. A box left empty leaves nothing, not even
+    /// a step in the history.
+    /// </summary>
+    private void CommitText(AnnotationTextEditor editor)
+    {
+        if (!ReferenceEquals(_textEditor, editor)) return;
+        _textEditor = null;
+        UpdateWheelTaking();
+
+        var text = editor.Text.Replace("\r\n", "\n").Replace('\r', '\n');
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        // Where the box actually drew its first line rather than where the click was, so the mark
+        // lands on the words the user was looking at even if the box could not be put exactly there.
+        var origin = editor.TextOriginPhysical;
+        var stroke = new AnnotationStroke
+        {
+            Tool      = AnnotationTool.Text,
+            Color     = _annotationColor,
+            Thickness = 0,
+            Opacity   = 1,
+            Points    = [new Point((origin.X - _physBounds.Left) / _dpiX, (origin.Y - _physBounds.Top) / _dpiY)],
+            Text      = text,
+            TextStyle = new AnnotationTextStyle(
+                TextFamily, _textSizePx / _dpiX,
+                _textBold, _textItalic, _textUnderline, _textStrikethrough),
+        };
+
+        EnsureInkSurface();
+        _ink.Lay(stroke);
+        CommitStrokes([.. CurrentStrokes, stroke], alreadyPainted: true);
+    }
 
     private void CommitStrokes(List<AnnotationStroke> next, bool alreadyPainted = false)
     {

@@ -19,6 +19,7 @@ public class LanguageDataTests
     [InlineData("ZH-HANT", "zh-Hant")]
     [InlineData("PT-BR", "pt-BR")]       // keeps its region, unlike EN-US
     [InlineData("BG", "bg")]             // no entry in the table; lower-casing is already right
+    [InlineData("FA", "fa")]
     public void ModelLanguageTag_IsTheFormATranslationModelExpects(string code, string expected) =>
         Assert.Equal(expected, LanguageData.GetModelLanguageTag(code));
 
@@ -30,6 +31,36 @@ public class LanguageDataTests
         // 自動 is not a language, so naming one would be inventing it — the prompt says "any
         // language" in that position and must not gain a tag.
         Assert.Equal("", LanguageData.GetModelLanguageTag(code));
+
+    // The two keyless engines for users Google cannot reach go before the two that need setting up
+    // first: DeepL a key, OpenAI a model.
+    [Theory]
+    [InlineData(TranslationProvider.Youdao, "S.Provider.Youdao")]
+    [InlineData(TranslationProvider.TranSmart, "S.Provider.TranSmart")]
+    public void KeylessChineseEngines_AreListedBeforeDeepL(TranslationProvider engine, string displayKey)
+    {
+        var order = LanguageData.Providers.Select(item => item.Provider).ToList();
+        var item = LanguageData.Providers.Single(item => item.Provider == engine);
+
+        Assert.True(order.IndexOf(engine) < order.IndexOf(TranslationProvider.DeepL));
+        Assert.True(order.IndexOf(TranslationProvider.Youdao) < order.IndexOf(TranslationProvider.TranSmart));
+        Assert.Equal(displayKey, item.DisplayKey);
+        Assert.False(item.RequiresApiKey);
+    }
+
+    // Keyless as well, so with the others before the two that need setting up, and after the two
+    // Chinese ones, which came first.
+    [Fact]
+    public void Yandex_IsListedAfterTheChineseEnginesAndBeforeDeepL()
+    {
+        var order = LanguageData.Providers.Select(item => item.Provider).ToList();
+        var item = LanguageData.Providers.Single(item => item.Provider == TranslationProvider.Yandex);
+
+        Assert.Equal(order.IndexOf(TranslationProvider.TranSmart) + 1, order.IndexOf(TranslationProvider.Yandex));
+        Assert.Equal(order.IndexOf(TranslationProvider.DeepL) - 1, order.IndexOf(TranslationProvider.Yandex));
+        Assert.Equal("S.Provider.Yandex", item.DisplayKey);
+        Assert.False(item.RequiresApiKey);
+    }
 
     [Fact]
     public void OpenAiCompatibleProvider_IsAvailableWithoutRequiringAKey()
@@ -66,13 +97,40 @@ public class LanguageDataTests
             LanguageData.TargetLanguages.Take(5).Select(language => language.Code));
     }
 
+    /// <summary>
+    /// Text that is typed or carried in can be in any language an engine reads, so every target is
+    /// also offered as a text source, and 交換 carries each one across and back. Missing one is easy
+    /// when a target is added — Vietnamese (2.10.0) and Persian (#372) both arrived without theirs.
+    /// </summary>
+    [Fact]
+    public void EveryTarget_IsAlsoATextSource()
+    {
+        foreach (var target in LanguageData.TargetLanguages.Select(language => language.Code))
+        {
+            var source = LanguageData.MapTargetToSourceCode(target);
+
+            Assert.True(source is not null, $"{target} has no text source");
+            Assert.Equal(target, LanguageData.MapSourceToTargetCode(source!));
+        }
+    }
+
+    /// <summary>
+    /// Text read off the screen is limited to the languages there is an OCR model for, and these two
+    /// are only text sources.
+    /// </summary>
+    [Theory]
+    [InlineData("FA")]
+    [InlineData("VI")]
+    public void OcrSources_LeaveOutWhatOcrCannotRead(string code) =>
+        Assert.DoesNotContain(LanguageData.OcrSourceLanguages, language => language.Code == code);
+
     [Fact]
     public void AutomaticSource_IsAvailableWithSupportedLanguagesInLabel()
     {
         var ocr = LanguageData.OcrSourceLanguages.Single(language =>
             language.Code == LanguageData.AutomaticSourceLanguage);
 
-        Assert.Equal("自動（中英日俄）", ocr.Name);
+        Assert.Equal("自動（中英日）", ocr.Name);
         Assert.Contains(LanguageData.SourceLanguages, language =>
             language.Code == LanguageData.AutomaticSourceLanguage);
         Assert.Equal("AUTO", LanguageData.GetValidOcrSourceCode("auto"));

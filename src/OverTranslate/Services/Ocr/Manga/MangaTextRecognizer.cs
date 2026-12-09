@@ -7,10 +7,18 @@ using Microsoft.ML.OnnxRuntime;
 namespace OverTranslate.Services.Ocr.Manga;
 
 /// <summary>
-/// manga-ocr (kha-white/manga-ocr-base): a ViT encoder and a two-layer BERT decoder, read greedily
-/// on DirectML with the decoder's key/value cache kept on the GPU between steps.
+/// CPT-flex (muscgab/manga-ocr-base-CPT-flex), manga-ocr's model (kha-white/manga-ocr-base) trained
+/// further to read a block with its shape kept: a ViT encoder and a two-layer BERT decoder, read
+/// greedily on DirectML with the decoder's key/value cache kept on the GPU between steps.
 /// </summary>
 /// <remarks>
+/// <para>manga-ocr and CPT-224 squeeze every block into 224×224; CPT-flex takes it at its own shape
+/// in up to 196 patches (<see cref="MangaPatchInput"/>), and the patches a block does not fill are
+/// masked out of the encoder and of the decoder's cross-attention. The graphs are fixed at 196
+/// patches, so DirectML always runs the same shapes. MEASURED against CPT-224 on the shared
+/// evaluation set: the same at page scale 1.0, and fewer wrong characters on the small writing of
+/// scale 0.5 (1.25% to 0.96%) and on the hard blocks (art, tilted, coloured).</para>
+///
 /// <para>The decoder is our own export in two graphs. <c>decoder_cross</c> turns the encoder output
 /// into both layers' cross-attention keys and values once per batch; <c>decoder_step</c> takes one
 /// token, the past self-attention cache and that cross cache, and returns the next logits and the grown
@@ -40,8 +48,30 @@ namespace OverTranslate.Services.Ocr.Manga;
 internal sealed class MangaTextRecognizer : IDisposable
 {
     internal const int BatchCap = 4;
-    private const int InputSize = 224;
-    private const int MaxTokens = 300;
+
+    /// <summary>
+    /// The most tokens one block is read as — a backstop for a block the decoder cannot get out of,
+    /// not a judgement on what it reads.
+    /// </summary>
+    /// <remarks>
+    /// <para>A block manga-ocr cannot read sends the decoder round a loop — hundreds of dots, the same
+    /// syllable or two letters over and over — until this stops it, and every step is paid for: at
+    /// 300, vertical-image-ja5's wide balloon took 1.2 seconds a page on its own. Each token is at
+    /// most one character, usually one.</para>
+    ///
+    /// <para>No bar from the block's size came out any tighter than a fixed one. Over the 5157
+    /// blocks of the vertical and comic corpora read at page scales 0.5, 1.0 and 1.5 that did not
+    /// run away, reading lengths go from 1 to 134 at every shape: a caption of nine lines across in
+    /// a box hardly wider than tall holds 120–130 characters, a column of one sound effect drawn out
+    /// (ぎゅるるる…) 134. A bar on the box's shape that keeps both is above 130 for every block;
+    /// one from the width of the ink's strokes, which says how big a character is, had to allow
+    /// thousands for the blocks that ran away before it stopped cutting short ones that did not.</para>
+    /// </remarks>
+    // MEASURED: the longest reading that did not run away is 134 characters, at all three scales;
+    // 160 leaves a fifth over it. The 33 that ran away all stopped at 299 or ended in a run of 12 dots
+    // or more; most are blocks that now go to the column pipeline (MangaVerticalReader), and the rest
+    // stop here at about half the steps they took before.
+    private const int MaxTokens = 160;
     private const long StartToken = 2;
     private const long EndToken = 3;
 
@@ -53,7 +83,7 @@ internal sealed class MangaTextRecognizer : IDisposable
 
     internal MangaTextRecognizer(
         string encoderPath, string crossPath, string stepPath, string vocabularyPath,
-        Func<SessionOptions> options, int deviceId)
+        Func<SessionOptions> options, int? deviceId)
     {
         _vocabulary = File.ReadAllLines(vocabularyPath);
         try
@@ -61,7 +91,10 @@ internal sealed class MangaTextRecognizer : IDisposable
             _encoder = Open(encoderPath, options);
             _cross = Open(crossPath, options);
             _step = Open(stepPath, options);
-            _device = new OrtMemoryInfo("DML", OrtAllocatorType.DeviceAllocator, deviceId, OrtMemType.Default);
+            // Where the caches stay between steps: the GPU's memory, or the CPU's with no device id.
+            _device = deviceId is { } id
+                ? new OrtMemoryInfo("DML", OrtAllocatorType.DeviceAllocator, id, OrtMemType.Default)
+                : new OrtMemoryInfo(OrtMemoryInfo.allocatorCPU, OrtAllocatorType.ArenaAllocator, 0, OrtMemType.Default);
         }
         catch
         {
@@ -98,29 +131,37 @@ internal sealed class MangaTextRecognizer : IDisposable
     {
         int real = blocks.Count;
         int n = BatchCap;
-        int plane = InputSize * InputSize;
-        // Padding rows stay 0: mid-grey after normalisation, and never read.
-        var pixels = new float[n * 3 * plane];
+        const int cells = MangaPatchInput.Patches;
+        // Padding rows stay 0: every patch masked, so only the class token is left, and never read.
+        var patches = new float[n * cells * MangaPatchInput.PatchLength];
+        var patchMask = new float[n * cells];
+        var placement = new float[n * cells * cells];
         for (int i = 0; i < real; i++)
         {
-            // Grey first and then resized, as manga-ocr's own preprocessing does; the three channels
-            // the encoder takes are the same grey three times.
-            var grey = PillowImage.Resize(
-                PillowImage.Luma(Crop(rgb, width, blocks[i])), blocks[i].Width, blocks[i].Height, 1,
-                InputSize, InputSize);
-            int offset = i * 3 * plane;
-            for (int p = 0; p < plane; p++)
-            {
-                float v = (grey[p] / 255f - 0.5f) / 0.5f;
-                pixels[offset + p] = v;
-                pixels[offset + plane + p] = v;
-                pixels[offset + 2 * plane + p] = v;
-            }
+            // Grey first and then resized, as the author's preprocessing does.
+            MangaPatchInput.Fill(
+                PillowImage.Luma(Crop(rgb, width, blocks[i])), blocks[i].Width, blocks[i].Height,
+                patches.AsSpan(i * cells * MangaPatchInput.PatchLength, cells * MangaPatchInput.PatchLength),
+                patchMask.AsSpan(i * cells, cells),
+                placement.AsSpan(i * cells * cells, cells * cells));
+        }
+
+        // The decoder attends to the class token and the real patches.
+        var memoryMask = new float[n * (cells + 1)];
+        for (int i = 0; i < n; i++)
+        {
+            memoryMask[i * (cells + 1)] = 1f;
+            patchMask.AsSpan(i * cells, cells).CopyTo(memoryMask.AsSpan(i * (cells + 1) + 1, cells));
         }
 
         using var run = new RunOptions();
-        using var pixelValues = OrtValue.CreateTensorValueFromMemory(pixels, [n, 3, InputSize, InputSize]);
-        using var encoded = _encoder.Run(run, ["pixel_values"], [pixelValues], _encoder.OutputNames);
+        using var patchValues = OrtValue.CreateTensorValueFromMemory(patches, [n, cells, MangaPatchInput.PatchLength]);
+        using var patchMaskValue = OrtValue.CreateTensorValueFromMemory(patchMask, [n, cells]);
+        using var positionValues = OrtValue.CreateTensorValueFromMemory(placement, [n, cells, cells]);
+        using var encoded = _encoder.Run(
+            run, ["patches", "patch_mask", "position_weights"], [patchValues, patchMaskValue, positionValues],
+            _encoder.OutputNames);
+        using var memoryMaskValue = OrtValue.CreateTensorValueFromMemory(memoryMask, [n, cells + 1]);
 
         using var crossBinding = _cross.CreateIoBinding();
         crossBinding.BindInput("encoder_hidden_states", encoded[0]);
@@ -163,6 +204,7 @@ internal sealed class MangaTextRecognizer : IDisposable
                 binding.BindInput("past_v", pastValues);
                 binding.BindInput("cross_k", crossKeys);
                 binding.BindInput("cross_v", crossValues);
+                binding.BindInput("memory_mask", memoryMaskValue);
                 binding.BindOutputToDevice("logits", OrtMemoryInfo.DefaultInstance);
                 binding.BindOutputToDevice("present_k", _device);
                 binding.BindOutputToDevice("present_v", _device);
@@ -208,7 +250,11 @@ internal sealed class MangaTextRecognizer : IDisposable
                         certainty[i] += 1.0 / total;
 
                         if (best == EndToken) done[i] = true;
-                        else tokens[i].Add(best);
+                        else
+                        {
+                            tokens[i].Add(best);
+                            if (MangaDecodeGuard.EndsInLoop(tokens[i])) done[i] = true;
+                        }
                     }
 
                     ids[i] = done[i] ? 0 : best;

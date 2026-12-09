@@ -27,7 +27,7 @@
 <link rel="icon" type="image/svg+xml" href="../images/icon.svg" />
 <link rel="apple-touch-icon" sizes="180x180" href="../images/icon/apple-touch-icon.png" />
 <link rel="preconnect" href="https://img.shields.io" />
-<link rel="stylesheet" href="../site/styles.css?v=a651649ecc" />
+<link rel="stylesheet" href="../site/styles.css?v=8471a6b84e" />
 <script>
   (function () {
     var d = document.documentElement;
@@ -173,22 +173,22 @@
       </li>
       <li class="card">
         <a class="card__link" href="#realtime">
-          <span class="card__kbd" data-i18n="features.realtime.launch">メインウィンドウから</span>
+          <span class="card__kbd">Ctrl + Alt + S</span>
           <h3 data-i18n="features.realtime.title">リアルタイム翻訳</h3>
           <p data-i18n="features.realtime.body">動画・ゲーム・マンガの範囲を選ぶと、文字を読み取り続けて訳文をその場に重ねて表示します。</p>
         </a>
       </li>
       <li class="card">
         <a class="card__link" href="#lookup">
-          <span class="card__kbd">Ctrl + Alt + Q</span>
-          <h3 data-i18n="features.lookup.title">クイック辞書</h3>
+          <span class="card__kbd">Ctrl + C + C</span>
+          <h3 data-i18n="features.lookup.title">ポップアップ翻訳</h3>
           <p data-i18n="features.lookup.body">テキストを選ぶと小さな翻訳ウィンドウが開きます。ピン留めして出したままにもできます。</p>
         </a>
       </li>
       <li class="card">
         <a class="card__link" href="#quick-translate">
           <span class="card__kbd">Ctrl + Alt + E</span>
-          <h3 data-i18n="features.quick.title">クイック翻訳</h3>
+          <h3 data-i18n="features.quick.title">置換翻訳</h3>
           <p data-i18n="features.quick.body">テキストを選んでショートカットキーを押すと、その場で訳文に置き換わります。</p>
         </a>
       </li>
@@ -201,7 +201,20 @@
       </li>
     </ul>
 
-    <p class="note reveal" data-i18n="features.note">このサイトのアプリ画面はすべて繁体字中国語で表示しています。実際の画面は 繁體中文・简体中文・English・日本語・한국어 に切り替えられます。</p>
+    <details class="note note--langs reveal">
+      <summary>
+        <span data-i18n="features.note">このサイトのアプリ画面はすべて繁体字中国語で表示しています。実際の画面は複数の言語に切り替えられます。</span>
+        <span class="note__more" data-i18n="features.note.more">対応している表示言語を見る</span>
+      </summary>
+      <ul class="langlist">
+        <li lang="zh-Hant">繁體中文</li>
+        <li lang="zh-Hans">简体中文</li>
+        <li lang="en">English</li>
+        <li lang="ja">日本語</li>
+        <li lang="ko">한국어</li>
+        <li lang="ru">Русский</li>
+      </ul>
+    </details>
   </div>
 </section>
 
@@ -211,7 +224,27 @@
       <div class="split__text reveal">
         <p class="kicker" data-i18n="capture.kicker">キャプチャ翻訳</p>
         <h2 class="h2" data-i18n="capture.title">範囲を選ぶと、訳文が原文の上に重なります</h2>
-        <p data-i18n="capture.body1">ショートカットキーを押して翻訳したい範囲を選ぶだけで、画面の文字を OCR で読み取って翻訳します。Web ページ、PDF、画像、漫画、動画、ゲームに対応し、繁体字中国語・簡体字中国語・英語・日本語・韓国語を自動で判別します。</p>
+        <p data-i18n="capture.body1">ショートカットキーで範囲を選ぶだけで、画面の文字を読み取って翻訳します。Web ページ、PDF、画像、漫画、動画、ゲームに対応しています。</p>
+        <!-- data-collapse：只先列出前幾個，其餘收在「查看全部」後面，展開後同一顆可以再收起。
+             語言會一直加，全列出來會擠成一大片；沒有 JS 時照樣全部顯示。 -->
+        <div class="langs" data-collapse="5">
+          <span class="langs__label" data-i18n="capture.langs.label">認識できる言語</span>
+          <ul class="langs__list">
+            <li data-i18n="capture.langs.zht">繁体字中国語</li>
+            <li data-i18n="capture.langs.zhs">簡体字中国語</li>
+            <li data-i18n="capture.langs.en">英語</li>
+            <li data-i18n="capture.langs.ja">日本語</li>
+            <li data-i18n="capture.langs.ko">韓国語</li>
+            <li data-i18n="capture.langs.de">ドイツ語</li>
+            <li data-i18n="capture.langs.es">スペイン語</li>
+            <li data-i18n="capture.langs.fr">フランス語</li>
+            <li data-i18n="capture.langs.it">イタリア語</li>
+            <li data-i18n="capture.langs.pt">ポルトガル語</li>
+            <li data-i18n="capture.langs.ru">ロシア語</li>
+            <li data-i18n="capture.langs.uk">ウクライナ語</li>
+            <li class="langs__toggle" hidden><button type="button" class="langs__more" aria-expanded="false" data-less="閉じる" data-i18n-attr="data-less|capture.langs.less" data-i18n="capture.langs.more">すべて表示</button></li>
+          </ul>
+        </div>
         <aside class="aside">
           <p data-i18n="capture.tray">メインウィンドウは閉じてタスクトレイに常駐できるので、ふだんは開いたままにしておく必要はありません。</p>
         </aside>
@@ -219,7 +252,7 @@
 
       <div class="split__media reveal">
         <figure class="shot shot--plain">
-          <img src="../images/翻譯比對圖.png" width="1407" height="966" alt="英語の検索結果を翻訳する前と後の比較" data-i18n-attr="alt|shot.capture.overview" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/翻譯比對圖.png" width="1301" height="948" alt="英語の検索結果を翻訳する前と後の比較" data-i18n-attr="alt|shot.capture.overview" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -241,9 +274,9 @@
       </figure>
       <figure class="shot">
         <div class="compare compare--comic" data-compare>
-          <img class="compare__img" src="../images/截圖翻譯1-後.png" width="842" height="1305" alt="マンガを翻訳した画面" data-i18n-attr="alt|shot.comicpage.after" loading="lazy" decoding="async" />
+          <img class="compare__img" src="../images/截圖翻譯1-後.png" width="872" height="1344" alt="マンガを翻訳した画面" data-i18n-attr="alt|shot.comicpage.after" loading="lazy" decoding="async" />
           <div class="compare__clip">
-            <img class="compare__img" src="../images/截圖翻譯1-前.png" width="842" height="1305" alt="翻訳前の日本語のマンガ" data-i18n-attr="alt|shot.comicpage.before" loading="lazy" decoding="async" />
+            <img class="compare__img" src="../images/截圖翻譯1-前.png" width="872" height="1344" alt="翻訳前の日本語のマンガ" data-i18n-attr="alt|shot.comicpage.before" loading="lazy" decoding="async" />
           </div>
           <span class="compare__tag compare__tag--before" data-i18n="compare.before">原文</span>
           <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
@@ -262,12 +295,12 @@
         <ul class="ticks">
           <li><strong data-i18n="capture.tool1.title">文字をコピー</strong><span data-i18n="capture.tool1.body">翻訳せずに、読み取った文字をそのままクリップボードへコピーします。</span></li>
           <li><strong data-i18n="capture.tool2.title">スクリーンショット</strong><span data-i18n="capture.tool2.body">選んだ範囲をクリップボードへコピーします。設定で「スクリーンショットを保存」を有効にすると画像も保存されます。</span></li>
-          <li><strong data-i18n="capture.tool3.title">注釈</strong><span data-i18n="capture.tool3.body">ペンツールでキャプチャに直接書き込み、そのままコピーや保存ができます。</span></li>
+          <li><strong data-i18n="capture.tool3.title">注釈</strong><span data-i18n="capture.tool3.body">ペンやテキストなどのツールでキャプチャに直接書き込み、そのままコピーや保存ができます。</span></li>
         </ul>
       </div>
       <div class="split__media">
         <figure class="shot shot--plain">
-          <img src="../images/截圖翻譯-標記.png" width="1504" height="542" alt="キャプチャのツールバーにある注釈機能" data-i18n-attr="alt|shot.annotate" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/截圖翻譯-標記.png" width="1295" height="815" alt="キャプチャのツールバーにある注釈機能" data-i18n-attr="alt|shot.annotate" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -288,32 +321,62 @@
         <p data-i18n="realtime.fact1.body">画面全体、または指定したウィンドウだけを取り込めます。</p>
       </div>
       <div class="fact">
-        <h3 data-i18n="realtime.fact2.title">いつでも一時停止・再開</h3>
-        <p data-i18n="realtime.fact2.body">一時停止すれば、終了せずに原文をそのまま見られます。</p>
+        <h3 data-i18n="realtime.fact2.title">翻訳中もいつでも調整</h3>
+        <p data-i18n="realtime.fact2.body">翻訳サービス・言語・表示スタイルをその場で切り替えられ、やり直す必要はありません。</p>
       </div>
     </div>
 
     <div class="tabs__float" data-tabs-float>
-      <span class="tabs__float-label" data-i18n="realtime.mode.float">モード</span>
-      <button type="button" data-tab-go="tab-prose" tabindex="-1" data-i18n="realtime.mode.prose">字幕 / マンガ</button>
-      <button type="button" data-tab-go="tab-ui" tabindex="-1" data-i18n="realtime.mode.ui">ゲーム / UI</button>
+      <span class="tabs__float-label" data-i18n="realtime.mode.float">種類</span>
+      <button type="button" data-tab-go="tab-prose" tabindex="-1" data-i18n="realtime.mode.prose">字幕・マンガ</button>
+      <button type="button" data-tab-go="tab-ui" tabindex="-1" data-i18n="realtime.mode.ui">ゲーム・UI</button>
     </div>
 
     <div class="tabs reveal" data-tabs>
-      <h3 class="tabs__title" data-i18n="realtime.mode.title">画面の内容に合わせてモードを選択</h3>
-      <div class="tabs__bar" role="tablist" aria-label="リアルタイム翻訳のモード" data-i18n-attr="aria-label|a11y.tabs">
+      <h3 class="tabs__title" data-i18n="realtime.mode.title">画面の種類別に紹介</h3>
+      <div class="tabs__bar" role="tablist" aria-label="画面の種類" data-i18n-attr="aria-label|a11y.tabs">
         <span class="tabs__ink" data-tabs-ink aria-hidden="true"></span>
-        <button type="button" role="tab" id="tab-prose" aria-controls="panel-prose" aria-selected="true" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.prose">字幕 / マンガ</span><span class="tabs__hint" data-i18n="realtime.mode.prose.hint">動画の字幕、ストーリー会話、マンガ</span></button>
-        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" tabindex="-1" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.ui">ゲーム / UI</span><span class="tabs__hint" data-i18n="realtime.mode.ui.hint">ゲームの UI、チャット、メニュー</span></button>
+        <button type="button" role="tab" id="tab-prose" aria-controls="panel-prose" aria-selected="true" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.prose">字幕・マンガ</span><span class="tabs__hint" data-i18n="realtime.mode.prose.hint">動画の字幕、ストーリー会話、マンガ</span></button>
+        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" tabindex="-1" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.ui">ゲーム・UI</span><span class="tabs__hint" data-i18n="realtime.mode.ui.hint">ゲームの UI、チャット、メニュー</span></button>
       </div>
 
       <div class="tabs__panel" id="panel-prose" role="tabpanel" aria-labelledby="tab-prose" data-tabpanel>
+        <div class="grid2 prose__screens">
+          <figure class="shot">
+            <div class="compare compare--video" data-compare>
+              <img class="compare__img" src="../images/即時翻譯1-對話遊戲翻譯.png" width="1920" height="1081" alt="ゲームのキャラクター会話をリアルタイム翻訳した画面" data-i18n-attr="alt|shot.story1.after" loading="lazy" decoding="async" />
+              <div class="compare__clip">
+                <img class="compare__img" src="../images/即時翻譯1-對話遊戲框.png" width="1920" height="1081" alt="ゲームのキャラクター会話の範囲を選んだ画面" data-i18n-attr="alt|shot.story1.before" loading="lazy" decoding="async" />
+              </div>
+              <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
+              <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
+              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="ドラッグして原文と訳文を見比べる" data-i18n-attr="aria-label|a11y.compare">
+                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+              </div>
+            </div>
+            <figcaption class="src" data-i18n-html="realtime.cap.story1">ゲーム画面の出典：<a href="https://store.steampowered.com/app/1145360/" target="_blank" rel="noopener">Hades</a></figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="compare compare--video" data-compare>
+              <img class="compare__img" src="../images/即時翻譯2-對話遊戲翻譯.png" width="2560" height="1440" alt="ゲームのストーリー会話をリアルタイム翻訳した画面" data-i18n-attr="alt|shot.story2.after" loading="lazy" decoding="async" />
+              <div class="compare__clip">
+                <img class="compare__img" src="../images/即時翻譯2-對話遊戲框.png" width="2560" height="1440" alt="ゲームのストーリー会話の範囲を選んだ画面" data-i18n-attr="alt|shot.story2.before" loading="lazy" decoding="async" />
+              </div>
+              <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
+              <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
+              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="ドラッグして原文と訳文を見比べる" data-i18n-attr="aria-label|a11y.compare">
+                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+              </div>
+            </div>
+            <figcaption class="src" data-i18n-html="realtime.cap.story2">ゲーム画面の出典：<a href="https://store.steampowered.com/app/3101040" target="_blank" rel="noopener">『魔法少女ノ魔女裁判』</a></figcaption>
+          </figure>
+        </div>
         <div class="grid2 prose__comics">
           <figure class="shot">
             <div class="compare compare--comicai" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-漫畫翻譯.png" width="786" height="1291" alt="AI 生成マンガをリアルタイム翻訳した画面" data-i18n-attr="alt|shot.comicai.after" loading="lazy" decoding="async" />
+              <img class="compare__img" src="../images/即時翻譯-漫畫翻譯.png" width="860" height="1293" alt="AI 生成マンガをリアルタイム翻訳した画面" data-i18n-attr="alt|shot.comicai.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-漫畫框.png" width="786" height="1291" alt="AI 生成マンガの範囲を選んだ画面" data-i18n-attr="alt|shot.comicai.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯-漫畫框.png" width="860" height="1293" alt="AI 生成マンガの範囲を選んだ画面" data-i18n-attr="alt|shot.comicai.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
@@ -325,9 +388,9 @@
           </figure>
           <figure class="shot">
             <div class="compare compare--tall" data-compare>
-              <img class="compare__img" src="../images/即時翻譯1-漫畫翻譯.png" width="1048" height="1343" alt="マンガをリアルタイム翻訳した画面" data-i18n-attr="alt|shot.comic.after" loading="lazy" decoding="async" />
+              <img class="compare__img" src="../images/即時翻譯1-漫畫翻譯.png" width="960" height="1394" alt="マンガをリアルタイム翻訳した画面" data-i18n-attr="alt|shot.comic.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯1-漫畫框.png" width="1048" height="1343" alt="翻訳前の日本語のマンガ" data-i18n-attr="alt|shot.comic.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯1-漫畫框.png" width="960" height="1394" alt="翻訳前の日本語のマンガ" data-i18n-attr="alt|shot.comic.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
@@ -336,36 +399,6 @@
               </div>
             </div>
             <figcaption class="src" data-i18n-html="realtime.cap.comic">マンガの出典：<a href="https://x.com/kiyo_mariari/status/2101991547877429535?s=20" target="_blank" rel="noopener">@kiyo_mariari</a></figcaption>
-          </figure>
-        </div>
-        <div class="grid2 prose__screens">
-          <figure class="shot">
-            <div class="compare compare--video" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-影片翻譯.png" width="1920" height="1080" alt="動画の字幕をリアルタイム翻訳した画面" data-i18n-attr="alt|shot.video.after" loading="lazy" decoding="async" />
-              <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-影片框.png" width="1920" height="1080" alt="動画の字幕の範囲を選んだ画面" data-i18n-attr="alt|shot.video.before" loading="lazy" decoding="async" />
-              </div>
-              <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
-              <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
-              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="ドラッグして原文と訳文を見比べる" data-i18n-attr="aria-label|a11y.compare">
-                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
-              </div>
-            </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.video">動画の出典：<a href="https://www.youtube.com/watch?v=Tsmf4dkigbw" target="_blank" rel="noopener">BanG Dream! Girls Band Party!☆PICO～OHMORI～</a></figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="compare compare--video" data-compare>
-              <img class="compare__img" src="../images/即時翻譯2-對話遊戲翻譯.png" width="2557" height="1437" alt="ゲームのストーリー会話をリアルタイム翻訳した画面" data-i18n-attr="alt|shot.story2.after" loading="lazy" decoding="async" />
-              <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯2-對話遊戲框.png" width="2557" height="1437" alt="ゲームのストーリー会話の範囲を選んだ画面" data-i18n-attr="alt|shot.story2.before" loading="lazy" decoding="async" />
-              </div>
-              <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
-              <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
-              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="ドラッグして原文と訳文を見比べる" data-i18n-attr="aria-label|a11y.compare">
-                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
-              </div>
-            </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.story2">ゲーム画面の出典：<a href="https://store.steampowered.com/app/3101040" target="_blank" rel="noopener">『魔法少女ノ魔女裁判』</a></figcaption>
           </figure>
         </div>
       </div>
@@ -391,10 +424,10 @@
             <figcaption class="src" data-i18n-html="realtime.cap.chat">ゲーム画面の出典：<a href="https://store.steampowered.com/app/1056640/Phantasy_Star_Online_2_New_Genesis/" target="_blank" rel="noopener">Phantasy Star Online 2 New Genesis</a></figcaption>
           </figure>
           <figure class="shot">
-            <div class="compare" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-遊戲翻譯.png" width="2557" height="1437" alt="ゲームの UI をリアルタイム翻訳した画面" data-i18n-attr="alt|shot.game.after" loading="lazy" decoding="async" />
+            <div class="compare compare--menu" data-compare>
+              <img class="compare__img" src="../images/即時翻譯-遊戲翻譯.png" width="989" height="679" alt="ゲームの UI をリアルタイム翻訳した画面" data-i18n-attr="alt|shot.game.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-遊戲翻譯框.png" width="2557" height="1437" alt="ゲームの UI の範囲を選んだ画面" data-i18n-attr="alt|shot.game.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯-遊戲翻譯框.png" width="989" height="679" alt="ゲームの UI の範囲を選んだ画面" data-i18n-attr="alt|shot.game.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
@@ -402,21 +435,48 @@
                 <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
               </div>
             </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.game">ゲーム画面の出典：<a href="https://store.steampowered.com/app/774801/Crab_Champions/" target="_blank" rel="noopener">Crab Champions</a></figcaption>
+            <figcaption class="src" data-i18n-html="realtime.cap.game">ゲーム画面の出典：<a href="https://game.watch.impress.co.jp/docs/news/417727.html" target="_blank" rel="noopener">『ファイナルファンタジーIV コンプリートコレクション』</a></figcaption>
           </figure>
         </div>
       </div>
     </div>
     <p class="shots__note reveal" data-i18n="compare.note">上記の翻訳比較はすべて、OverTranslate を実際に動かした結果です。</p>
 
+    <div class="split split--reverse split--media-wide subsection reveal">
+      <div class="split__text">
+        <h3 class="h3" data-i18n="realtime.side.title">原文対照で、訳文を別枠に表示</h3>
+        <p data-i18n="realtime.side.body">フローティングバーの「原文対照」をオンにすると、元の画面はそのままに、訳文を独立した対照枠に表示します。原文と訳文を見比べるのに便利です。</p>
+        <aside class="aside">
+          <p data-i18n="realtime.side.note">対照枠は自由にドラッグ・拡大縮小でき、ブロックごとに閉じることもできます。</p>
+        </aside>
+      </div>
+      <div class="split__media">
+        <figure class="shot">
+          <div class="compare compare--video" data-compare>
+            <img class="compare__img" src="../images/即時翻譯-原文對照0-後.png" width="1919" height="1079" alt="原文はそのまま、訳文を下の対照枠に表示した画面" data-i18n-attr="alt|shot.side.after" loading="lazy" decoding="async" />
+            <div class="compare__clip">
+              <img class="compare__img" src="../images/即時翻譯-原文對照0-前.png" width="1919" height="1079" alt="読み取り枠と原文対照の枠を選んでいる画面" data-i18n-attr="alt|shot.side.before" loading="lazy" decoding="async" />
+            </div>
+            <span class="compare__tag compare__tag--before" data-i18n="compare.select">範囲選択</span>
+            <span class="compare__tag compare__tag--after" data-i18n="compare.after">訳文</span>
+            <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="ドラッグして原文と訳文を見比べる" data-i18n-attr="aria-label|a11y.compare">
+              <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+            </div>
+          </div>
+          <figcaption class="src" data-i18n-html="realtime.cap.side">動画の出典：<a href="https://www.youtube.com/watch?v=nPv1dBYawZQ" target="_blank" rel="noopener">millsage「everscape」</a></figcaption>
+        </figure>
+      </div>
+    </div>
+
     <div class="split subsection reveal">
       <div class="split__text">
-        <h3 class="h3" data-i18n="realtime.look.title">見た目は好みに合わせて調整できます</h3>
-        <p data-i18n="realtime.look.body">文字色と背景色は自動と固定のどちらにも設定でき、背景の不透明度、枠線、プレビューも調整できます。</p>
+        <h3 class="h3" data-i18n="realtime.look.title">翻訳中でもいつでも調整</h3>
+        <p data-i18n="realtime.look.body">フローティングバーから翻訳サービスや言語の切り替え、モードや表示スタイルの調整ができ、訳文を非表示にして元の画面を確認したり、一時停止したりもできます。変更はすぐに反映され、やり直す必要はありません。</p>
       </div>
       <div class="split__media">
         <figure class="shot shot--app">
-          <img src="../images/即時翻譯視窗預覽_jp.png" width="1513" height="912" alt="OverTranslate のリアルタイム翻訳の外観設定" data-i18n-attr="alt|shot.realtimeapp" data-loc-img="即時翻譯視窗預覽" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/即時翻譯功能預覽_jp.png" width="1563" height="1148" alt="リアルタイム翻訳の実行中にモードと表示スタイルのパネルを開いた画面" data-i18n-attr="alt|shot.realtimeapp" data-loc-img="即時翻譯功能預覽" loading="lazy" decoding="async" data-zoom />
+          <figcaption class="src" data-i18n-html="realtime.cap.look">ゲーム画面の出典：<a href="https://pokemon.fandom.com/wiki/File:Thunderbolt_FRLG.png" target="_blank" rel="noopener">『ポケットモンスター ファイアレッド・リーフグリーン』</a></figcaption>
         </figure>
       </div>
     </div>
@@ -427,7 +487,7 @@
   <div class="wrap">
     <div class="split reveal">
       <div class="split__text">
-        <p class="kicker" data-i18n="features.lookup.title">クイック辞書</p>
+        <p class="kicker" data-i18n="features.lookup.title">ポップアップ翻訳</p>
         <h2 class="h2" data-i18n="more.lookup.title">テキストを選んで、ワンキーで翻訳</h2>
         <ul class="ticks">
           <li><strong data-i18n="more.lookup.tick1.title">選んだテキストをそのまま読み込み</strong><span data-i18n="more.lookup.tick1.body">テキストを選んでショートカットキーを押すと、自動で読み込んで訳文を表示します。コピーや貼り付けは不要です。</span></li>
@@ -438,7 +498,7 @@
       </div>
       <div class="split__media">
         <figure class="shot shot--plain">
-          <img src="../images/選詞翻譯.png" width="1632" height="884" alt="小さなクイック辞書のウィンドウ" data-i18n-attr="alt|shot.lookup" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/選詞翻譯.png" width="1632" height="884" alt="小さなポップアップ翻訳のウィンドウ" data-i18n-attr="alt|shot.lookup" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -448,11 +508,11 @@
     <div class="grid2 tools">
       <article class="tool reveal" id="quick-translate">
         <div class="tool__head">
-          <h3 class="h3" data-i18n="features.quick.title">クイック翻訳</h3>
+          <h3 class="h3" data-i18n="features.quick.title">置換翻訳</h3>
         </div>
         <p data-i18n="more.quick.body">テキストを選んでショートカットキーを押すと、訳文がそのまま貼り付けられて原文と置き換わります。ウィンドウは開かず、文字を入力できる欄で動作します。</p>
         <figure class="shot shot--plain">
-          <img src="../images/快速翻譯.png" width="1672" height="941" alt="選んだ文字を置き換えるクイック翻訳" data-i18n-attr="alt|shot.quick" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/快速翻譯.png" width="1672" height="941" alt="選んだ文字を置き換える置換翻訳" data-i18n-attr="alt|shot.quick" loading="lazy" decoding="async" data-zoom />
         </figure>
       </article>
       <article class="tool reveal" id="text-translate">
@@ -474,41 +534,84 @@
     <header class="sectionhead reveal">
       <p class="kicker" data-i18n="engines.kicker">翻訳サービス</p>
       <h2 class="h2" data-i18n="engines.title">複数の翻訳サービスを内蔵</h2>
-      <p class="sectionlede" data-i18n="engines.lede">内蔵の翻訳サービスはインストール後すぐに使えます。アカウント登録も API キーの取得も必要ありません。</p>
+      <p class="sectionlede" data-i18n="engines.lede">内蔵の翻訳サービスはインストールするだけで使え、登録や API キーは不要です。必要に応じて DeepL や AI 翻訳に切り替えることもできます。</p>
     </header>
 
-    <ul class="engines reveal">
+    <h3 class="enginegroup reveal" data-i18n="engines.group.general">一般のサービス</h3>
+    <ul class="engines engines--general reveal">
       <li class="engine">
-        <h3>Microsoft <span data-i18n="engines.ms.suffix">翻訳</span></h3>
-        <p data-i18n="engines.ms.body">安定していて応答が速い</p>
+        <h3 data-i18n="engines.google.name">Google 翻訳 (標準)</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.googlebeta.name">Google 翻訳 (Beta)</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.bing.name">Bing 翻訳</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.ms.name">Microsoft 翻訳</h3>
         <span class="pill pill--default" data-i18n="engines.badge.default">既定</span>
       </li>
       <li class="engine">
-        <h3>Bing <span data-i18n="engines.bing.suffix">翻訳</span></h3>
-        <p data-i18n="engines.bing.body">翻訳の品質が良い</p>
-        <span class="pill" data-i18n="engines.badge.free">設定不要</span>
+        <h3 data-i18n="engines.youdao.name">Youdao 翻訳</h3>
       </li>
       <li class="engine">
-        <h3>Google <span data-i18n="engines.google.suffix">翻訳</span></h3>
-        <p data-i18n="engines.google.body">バランスがよく、ふだん使いに向く</p>
-        <span class="pill" data-i18n="engines.badge.free">設定不要</span>
+        <h3 data-i18n="engines.tencent.name">Tencent 翻訳</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.yandex.name">Yandex 翻訳</h3>
       </li>
     </ul>
 
-    <div class="split split--tight">
-      <div class="split__text reveal">
-        <h3 class="h3" data-i18n="engines.fallback.title">翻訳エラー</h3>
-        <p data-i18n="engines.fallback.body">選択したエンジンだけを使用します。リクエストが失敗した場合は、自動再試行や他のサービスへの切り替えをせず、エラーを表示します。正常応答に混在言語の未翻訳部分がある場合は補正します。</p>
+    <h3 class="enginegroup reveal" data-i18n="engines.group.custom">カスタマイズできるサービス</h3>
+    <ul class="engines engines--custom reveal">
+      <li class="engine">
+        <h3 data-i18n="engines.deepl.name">DeepL 翻訳</h3>
+        <span class="pill" data-i18n="engines.deepl.pill">API キーが必要</span>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.localai.name">AI 翻訳 (ローカル)</h3>
+        <span class="pill" data-i18n="engines.localai.pill">専用 GPU が必要</span>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.openai.name">OpenAI</h3>
+        <span class="pill" data-i18n="engines.openai.pill">OpenAI 互換 API</span>
+      </li>
+    </ul>
+
+    <div class="enginenotes reveal">
+      <div class="enginenote enginenote--card">
+        <div class="enginenote__head">
+          <h3 class="h3" data-i18n="engines.localai.title">AI 翻訳 (ローカル)</h3>
+          <span class="pill pill--default" data-i18n="engines.localai.badge">内蔵モデル</span>
+        </div>
+        <p data-i18n-html="engines.localai.body">OverTranslate に内蔵された翻訳機能で、初回使用時にモデルをダウンロードするだけで使えます。<br>ほかのツールのインストールや API キーは不要で、翻訳中にネットワークを経由することもありません。<br>それまでに訳した内容を参考にするため、続く字幕や会話でも人名・用語・口調がそろいます。</p>
+        <div class="enginenote__foot">
+          <ul class="chips">
+            <li data-i18n="engines.localai.chip1">専用 GPU で動作</li>
+            <li data-i18n="engines.localai.chip2">オフライン翻訳</li>
+            <li data-i18n="engines.localai.chip3">文脈を参照</li>
+            <li data-i18n="engines.localai.chip4">用語集</li>
+          </ul>
+        </div>
       </div>
-      <div class="split__text reveal">
-        <h3 class="h3" data-i18n="engines.advanced.title">外部の翻訳サービスと AI モデル</h3>
-        <p data-i18n="engines.advanced.body">内蔵のサービス以外に、別の翻訳サービスを自分で追加したり、ローカルの AI モデルで翻訳したりできます。どちらも設定しなくてもふだんの利用に支障はありません。</p>
-        <p>
+      <div class="enginenote enginenote--card">
+        <div class="enginenote__head">
+          <h3 class="h3" data-i18n="engines.openai.title">OpenAI</h3>
+          <span class="pill pill--default" data-i18n="engines.openai.badge">モデル・プロンプトを自由に設定</span>
+        </div>
+        <p data-i18n-html="engines.openai.body">OpenAI 互換 API に接続し、Ollama・LM Studio などのローカルツールや、OpenRouter などのクラウドサービスを使えます。<br>モデルとプロンプトは自分で設定でき、こちらもそれまでに訳した内容を参考にします。</p>
+        <div class="enginenote__foot">
           <a class="textlink" href="https://github.com/Hon-Lu/OverTranslate/blob/main/docs/guides/OLLAMA_GUIDE.ja.md" data-loc-href="ollama" target="_blank" rel="noopener">
             <span data-i18n="engines.advanced.link">ローカル AI モデルの導入ガイド</span>
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 18 18 6M9 6h9v9"/></svg>
           </a>
-        </p>
+          <ul class="chips">
+            <li data-i18n="engines.openai.chip1">ローカルまたはクラウド</li>
+            <li data-i18n="engines.openai.chip2">モデル・プロンプトを自由に設定</li>
+            <li data-i18n="engines.openai.chip3">用語集</li>
+          </ul>
+        </div>
       </div>
     </div>
   </div>
@@ -550,11 +653,9 @@
         <p class="kicker" data-i18n="settings.kicker">設定</p>
         <h2 class="h2" data-i18n="settings.title">使い方に合わせて整えられます</h2>
         <ul class="ticks">
-          <li><strong data-i18n="settings.1.title">表示言語</strong><span data-i18n="settings.1.body">繁体字中国語・簡体字中国語・英語・日本語・韓国語に対応し、切り替えるとすぐに反映されます。初回起動時は Windows の表示言語が自動で適用されます。</span></li>
-          <li><strong data-i18n="settings.2.title">ショートカットキー</strong><span data-i18n="settings.2.body">組み合わせキー、単一キー、マウスのボタン、ゲームパッドのボタンに対応し、使い方に合わせて設定できます。</span></li>
-          <li><strong data-i18n="settings.3.title">テーマ</strong><span data-i18n="settings.3.body">ライトとダークの 2 種類から選べます。</span></li>
-          <li><strong data-i18n="settings.4.title">自動翻訳</strong><span data-i18n="settings.4.body">キャプチャの範囲を選んだ時点で翻訳が始まり、ボタンを押す必要はありません。</span></li>
-          <li><strong data-i18n="settings.5.title">スタートアップとキャプチャの保存</strong><span data-i18n="settings.5.body">Windows の起動時に自動で立ち上げ、キャプチャを指定した場所へ自動保存できます。</span></li>
+          <li><strong data-i18n="settings.1.title">表示言語</strong><span data-i18n="settings.1.body">切り替えるとすぐに反映されます。初回起動時は Windows の表示言語が自動で適用されます。</span></li>
+          <li><strong data-i18n="settings.2.title">ショートカットキー</strong><span data-i18n="settings.2.body">組み合わせキー、単一キー、2 回押し（Ctrl + C + C など）、マウスのボタン、ゲームパッドのボタンに対応し、使い方に合わせて設定できます。</span></li>
+          <li><strong data-i18n="settings.models.title">認識モデル</strong><span data-i18n="settings.models.body">別途ダウンロードする認識言語と漫画縦書きモデルは、ここでダウンロード・削除できます。</span></li>
         </ul>
         <p>
           <a class="textlink" href="https://github.com/Hon-Lu/OverTranslate/blob/main/README.ja.md" data-loc-href="readme" target="_blank" rel="noopener">
@@ -565,7 +666,7 @@
       </div>
       <div class="split__media reveal">
         <figure class="shot shot--app">
-          <img src="../images/設定頁_jp.png" width="1582" height="882" alt="OverTranslate の設定ページ" data-i18n-attr="alt|shot.settings" data-loc-img="設定頁" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/設定頁_jp.png" width="1600" height="950" alt="OverTranslate の設定ページ" data-i18n-attr="alt|shot.settings" data-loc-img="設定頁" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -626,7 +727,7 @@
       <ul class="ticks ticks--compact">
         <li><strong data-i18n="download.req.1.title">OS</strong><span data-i18n="download.req.1.body">Windows 10 / 11。リアルタイム翻訳の画面全体の取り込みは Windows 11 24H2 以降、ウィンドウ指定は Windows 10 1903 以降が必要です。</span></li>
         <li><strong data-i18n="download.req.2.title">ランタイム</strong><span data-i18n="download.req.2.body">必要なものはインストーラーに含まれており、ほかに入れるものはありません。</span></li>
-        <li><strong data-i18n="download.req.3.title">詳細オプション</strong><span data-i18n="download.req.3.body">DeepL や自分で用意した AI モデルを使う場合は、キーまたはサーバーのアドレスをご自身で用意してください。内蔵の翻訳サービスに設定は要りません。</span></li>
+        <li><strong data-i18n="download.req.3.title">詳細オプション</strong><span data-i18n="download.req.3.body">DeepL や OpenAI を使う場合は、キーまたはサーバーのアドレスをご自身で用意してください。AI 翻訳 (ローカル) には専用のグラフィックスカードが必要です。内蔵の翻訳サービスに設定は要りません。</span></li>
       </ul>
     </div>
   </div>
@@ -684,6 +785,6 @@
   </button>
 </div>
 
-<script src="../site/app.js?v=03618d89f2" defer></script>
+<script src="../site/app.js?v=09a0128798" defer></script>
 </body>
 </html>

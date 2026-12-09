@@ -15,7 +15,6 @@ public class OcrServiceTests
     [InlineData("ZH-HANT")]
     [InlineData("JA")]
     [InlineData("KO")]
-    [InlineData("RU")]
     [InlineData("AUTO")]
     [InlineData("auto")]
     public void SupportedLanguages_AreRecognizedByRouter(string code)
@@ -24,8 +23,8 @@ public class OcrServiceTests
     }
 
     [Theory]
-    [InlineData("DE")]
-    [InlineData("FR")]
+    [InlineData("NL")]
+    [InlineData("PL")]
     public void UnsupportedLanguages_AreRejectedByRouter(string code)
     {
         Assert.False(OcrLanguageRouter.IsSupported(code));
@@ -34,8 +33,8 @@ public class OcrServiceTests
     [Fact]
     public void UnsupportedLanguageMessage_ContainsLanguageCode()
     {
-        var message = OcrLanguageRouter.GetUnsupportedLanguageMessage("de");
-        Assert.Contains("DE", message);
+        var message = OcrLanguageRouter.GetUnsupportedLanguageMessage("nl");
+        Assert.Contains("NL", message);
     }
 
     [Fact]
@@ -46,7 +45,6 @@ public class OcrServiceTests
         // v6 holds no Hangul.
         Assert.Equal("cjk", OnnxOcrEngine.GetModelKeyForLanguage("EN"));
         Assert.Equal("korean", OnnxOcrEngine.GetModelKeyForLanguage("KO"));
-        Assert.Equal("cyrillic", OnnxOcrEngine.GetModelKeyForLanguage("RU"));
         Assert.Equal("cjk", OnnxOcrEngine.GetModelKeyForLanguage("JA"));
         Assert.Equal("cjk", OnnxOcrEngine.GetModelKeyForLanguage("ZH-HANT"));
         Assert.Equal("cjk", OnnxOcrEngine.GetModelKeyForLanguage("AUTO"));

@@ -2,6 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ctl="clr-namespace:OverTranslate.Controls"
+        xmlns:local="clr-namespace:OverTranslate.Views.Capture"
+        xmlns:vc="clr-namespace:OverTranslate.Views.Controls"
         WindowStyle="None"
         ResizeMode="NoResize"
         SizeToContent="WidthAndHeight"
@@ -90,12 +92,14 @@
                              what these boxes show when closed depends on the interface language, and a
                              number typed in the markup is a guess about a string it cannot see. -->
                         <ComboBox x:Name="SrcLangBox"
-                                  Style="{StaticResource ToolbarComboBox}"
+                                  Style="{StaticResource ToolbarOcrSourceComboBox}"
+                                  ctl:ComboBoxSearch.IsEnabled="True"
                                   SelectedValuePath="Code"
                                   VerticalContentAlignment="Center"/>
 
                         <!-- Swap -->
-                        <Button Content="&#xE8AB;"
+                        <Button x:Name="SwapBtn"
+                                Content="&#xE8AB;"
                                 Style="{StaticResource ToolbarIconButton}"
                                 FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                                 FontSize="14"
@@ -239,103 +243,174 @@
                              Remembered between sessions because writing direction is normally a property
                              of the material someone is working through, not of one rectangle they drew.
                              A first run and every settings file from before this switch still start on
-                             橫排; only an explicit press changes the stored answer.
+                             橫排; only an explicit choice changes the stored answer.
 
-                             The tray is the realtime bar's tray, for the same reason it has one: two
-                             things the user chooses between are one control, not two more objects on a
-                             crowded bar. -->
-                        <!-- Centred rather than stretched. A child of a horizontal StackPanel defaults
-                             to filling the panel's height, and the panel is now as tall as the stacked
-                             actions at the far end - so this tray, which holds one 26px row, was being
-                             pulled to 46 and reading as the tallest object on a bar where nothing beside
-                             it is tall. -->
-                        <Border Background="{DynamicResource ToolbarGroupBg}"
+                             A two-way switch again, after a stretch as a picker naming only the current
+                             direction (#349): people reading vertical manga did not find 直排 behind it,
+                             because a closed picker says what is chosen and nothing about what else there
+                             is. So the word goes on the other half — the one that can be switched to —
+                             and the chosen half keeps only its mark: on 橫排 the switch reads ≡ | ⫴ 直排,
+                             on 直排 it reads ≡ 橫排 | ⫴. The name that is always on screen is the way out
+                             of the current state, which is exactly what the picker hid, and one name
+                             rather than two keeps the bar's width close to the picker's. The pill covers
+                             a mark, never a word, so what is chosen is read from the pill.
+
+                             The halves are sized from code, not by the layout: see ToolbarWindow.Direction.
+                             What each one does is on the label card, from the hints the picker's list used
+                             to show. -->
+                        <Border x:Name="DirectionSwitch"
+                                Background="{DynamicResource ToolbarGroupBg}"
                                 CornerRadius="10"
                                 Padding="3"
                                 Margin="10,0,0,0"
                                 VerticalAlignment="Center"
-                                Grid.IsSharedSizeScope="True"
                                 AutomationProperties.Name="{DynamicResource S.Toolbar.Direction}">
                             <Grid>
-                                <!-- Shared, so the two halves are the width of the longer label rather
-                                     than each their own — an even split is what makes the pill below able
-                                     to travel one fixed distance, and it is what a two-way switch looks
-                                     like. The labels are two characters each in Chinese and nothing like
-                                     each other in English, so this cannot be a hardcoded width. -->
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CaptureDirectionSegment"/>
-                                    <ColumnDefinition Width="Auto" SharedSizeGroup="CaptureDirectionSegment"/>
-                                </Grid.ColumnDefinitions>
-
-                                <!-- The mark for the chosen half, behind both of them and slid between
-                                     them rather than switched on and off. A marker that moves is the whole
-                                     point: it carries the eye from the option that was chosen to the one
-                                     that is now, which two backgrounds appearing and disappearing cannot
-                                     do. See DirectionSegment_Checked for the motion. -->
+                                <!-- One mark wide, moved by its left margin rather than a transform, so
+                                     it lands on whole pixels like the halves around it. -->
                                 <Border x:Name="DirectionThumb"
-                                        Grid.Column="0"
+                                        HorizontalAlignment="Left"
                                         CornerRadius="7"
-                                        Background="{DynamicResource ToolbarSegmentThumbBg}"
-                                        BorderBrush="{DynamicResource ToolbarSegmentThumbBorder}"
-                                        BorderThickness="1">
-                                    <Border.RenderTransform>
-                                        <TranslateTransform x:Name="DirectionThumbShift"/>
-                                    </Border.RenderTransform>
-                                </Border>
+                                        Background="{DynamicResource ToolbarDirectionThumbBg}"
+                                        BorderBrush="{DynamicResource ToolbarDirectionThumbBorder}"
+                                        BorderThickness="1"/>
 
-                                <RadioButton x:Name="HorizontalSeg"
-                                             Grid.Column="0"
-                                             GroupName="CaptureTextDirection"
-                                             IsChecked="True"
-                                             Style="{StaticResource ToolbarSegmentButton}"
-                                             ToolTip="{DynamicResource S.Toolbar.DirectionHorizontalHint}"
-                                             PreviewMouseLeftButtonDown="DirectionSegment_PreviewMouseLeftButtonDown"
-                                             Checked="DirectionSegment_Checked">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Path Style="{StaticResource ToolbarSegmentGlyph}"
-                                              Data="M2,3.5 H12 M2,7 H12 M2,10.5 H8"/>
-                                        <TextBlock VerticalAlignment="Center"
-                                                   Text="{DynamicResource S.Toolbar.DirectionHorizontal}"/>
-                                    </StackPanel>
-                                </RadioButton>
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton x:Name="HorizontalSeg"
+                                                 GroupName="CaptureDirection"
+                                                 IsChecked="True"
+                                                 Style="{StaticResource ToolbarDirectionSegment}"
+                                                 AutomationProperties.Name="{DynamicResource S.Toolbar.DirectionHorizontal}"
+                                                 PreviewMouseLeftButtonDown="DirectionSegment_PreviewMouseLeftButtonDown"
+                                                 Checked="DirectionSegment_Checked">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border x:Name="HorizontalMark" Width="{x:Static local:ToolbarWindow.DirectionMarkWidth}">
+                                                <Path Style="{StaticResource ToolbarSegmentGlyph}"
+                                                      Margin="0"
+                                                      HorizontalAlignment="Center"
+                                                      Data="M2,3.5 H12 M2,7 H12 M2,10.5 H8"/>
+                                            </Border>
+                                            <Border x:Name="HorizontalNameSlot" Width="0" ClipToBounds="True">
+                                                <TextBlock x:Name="HorizontalName"
+                                                           VerticalAlignment="Center"
+                                                           Margin="0,0,10,0"
+                                                           Text="{DynamicResource S.Toolbar.DirectionHorizontal}"/>
+                                            </Border>
+                                        </StackPanel>
+                                    </RadioButton>
 
-                                <RadioButton x:Name="VerticalSeg"
-                                             Grid.Column="1"
-                                             GroupName="CaptureTextDirection"
-                                             Style="{StaticResource ToolbarSegmentButton}"
-                                             ToolTip="{DynamicResource S.Toolbar.DirectionVerticalHint}"
-                                             PreviewMouseLeftButtonDown="DirectionSegment_PreviewMouseLeftButtonDown"
-                                             Checked="DirectionSegment_Checked">
-                                    <StackPanel Orientation="Horizontal">
-                                        <Path Style="{StaticResource ToolbarSegmentGlyph}"
-                                              Data="M10.5,2 V12 M7,2 V12 M3.5,2 V8"/>
-                                        <TextBlock VerticalAlignment="Center"
-                                                   Text="{DynamicResource S.Toolbar.DirectionVertical}"/>
-                                    </StackPanel>
-                                </RadioButton>
+                                    <RadioButton x:Name="VerticalSeg"
+                                                 GroupName="CaptureDirection"
+                                                 Style="{StaticResource ToolbarDirectionSegment}"
+                                                 AutomationProperties.Name="{DynamicResource S.Toolbar.DirectionVertical}"
+                                                 PreviewMouseLeftButtonDown="DirectionSegment_PreviewMouseLeftButtonDown"
+                                                 Checked="DirectionSegment_Checked">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Border x:Name="VerticalMark" Width="{x:Static local:ToolbarWindow.DirectionMarkWidth}">
+                                                <Path Style="{StaticResource ToolbarSegmentGlyph}"
+                                                      Margin="0"
+                                                      HorizontalAlignment="Center"
+                                                      Data="M10.5,2 V12 M7,2 V12 M3.5,2 V8"/>
+                                            </Border>
+                                            <Border x:Name="VerticalNameSlot" Width="0" ClipToBounds="True">
+                                                <TextBlock x:Name="VerticalName"
+                                                           VerticalAlignment="Center"
+                                                           Margin="0,0,10,0"
+                                                           Text="{DynamicResource S.Toolbar.DirectionVertical}"/>
+                                            </Border>
+                                        </StackPanel>
+                                    </RadioButton>
+                                </StackPanel>
                             </Grid>
                         </Border>
 
-                        <!-- Translate -->
-                        <Button x:Name="TranslateBtn"
-                                Style="{StaticResource ToolbarPrimaryButton}"
-                                Margin="10,0,0,0"
-                                Click="TranslateBtn_Click">
+                        <!-- Translate, and once a translation is on screen 編輯框選範圍 grown beside it:
+                             one pill, two buttons. The way back to the box sits on the button the eye is
+                             already on when the bubbles land, and costs the screen nothing — a frame
+                             left up after translating got in the way of comparing the result, and was
+                             easy to catch by accident. See ToolbarWindow.TranslateButton.cs. -->
+                        <Grid x:Name="TranslatePill"
+                              Margin="10,0,0,0"
+                              VerticalAlignment="Center">
+                            <!-- The glow of the old single pill, now under both halves at once, so the
+                                 two read as one shape: a twin, because an Effect on the buttons would
+                                 cost their labels ClearType. Same blue in both themes, as before. -->
+                            <Border Background="{DynamicResource ToolbarPrimaryBg}"
+                                    Margin="3"
+                                    CornerRadius="13">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="14" ShadowDepth="0" Opacity="0.5" Color="#3B82F6"/>
+                                </Border.Effect>
+                            </Border>
+
                             <StackPanel Orientation="Horizontal">
-                                <!-- Drawn rather than typed: there is no sparkle in Segoe MDL2, which is all
-                                     Windows 10 has, and a missing glyph on the primary button is the worst
-                                     place for one. -->
-                                <Path Width="13" Height="13"
-                                      Stretch="None"
-                                      VerticalAlignment="Center"
-                                      Margin="0,0,6,0"
-                                      Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                                      Data="M7,0.6 C7.7,4.2 9.8,6.3 13.4,7 C9.8,7.7 7.7,9.8 7,13.4 C6.3,9.8 4.2,7.7 0.6,7 C4.2,6.3 6.3,4.2 7,0.6 Z M12.1,9.6 C12.3,10.8 12.6,11.1 13.8,11.3 C12.6,11.5 12.3,11.8 12.1,13 C11.9,11.8 11.6,11.5 10.4,11.3 C11.6,11.1 11.9,10.8 12.1,9.6 Z"/>
-                                <TextBlock x:Name="TranslateLabel"
-                                           VerticalAlignment="Center"
-                                           Text="{DynamicResource S.Toolbar.Translate}"/>
+                                <Button x:Name="TranslateBtn"
+                                        Style="{StaticResource ToolbarPrimaryMainHalf}"
+                                        Click="TranslateBtn_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <!-- Drawn on the 16 grid of the action icons and shown at 14.
+                                             文A to translate, a looping arrow to translate again, the
+                                             same arrow turning while it runs. Drawn rather than typed:
+                                             Windows 10 has neither in its icon font. -->
+                                        <Viewbox x:Name="TranslateGlyphBox"
+                                                 Width="14" Height="14"
+                                                 Margin="0,0,6,0"
+                                                 VerticalAlignment="Center"
+                                                 RenderTransformOrigin="0.5,0.5">
+                                            <Viewbox.RenderTransform>
+                                                <RotateTransform x:Name="TranslateGlyphSpin"/>
+                                            </Viewbox.RenderTransform>
+                                            <Canvas Width="16" Height="16">
+                                                <Path x:Name="TranslateGlyph"
+                                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                      StrokeThickness="1.4"
+                                                      StrokeStartLineCap="Round"
+                                                      StrokeEndLineCap="Round"
+                                                      StrokeLineJoin="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                        <TextBlock x:Name="TranslateLabel"
+                                                   VerticalAlignment="Center"
+                                                   Text="{DynamicResource S.Toolbar.Translate}"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Grown in by its layout width, 0 to the button's 33: the label beside
+                                     it never moves, so it never goes through WPF's blurred rendering of
+                                     text in motion. -->
+                                <Border x:Name="EditSelectionSlot"
+                                        Width="0"
+                                        ClipToBounds="True">
+                                    <Button x:Name="EditSelectionBtn"
+                                            Style="{StaticResource ToolbarPrimarySideHalf}"
+                                            HorizontalAlignment="Left"
+                                            IsTabStop="False"
+                                            AutomationProperties.Name="{DynamicResource S.Toolbar.EditSelection}"
+                                            ToolTip="{DynamicResource S.Toolbar.EditSelectionHint}"
+                                            Click="EditSelectionBtn_Click">
+                                        <Grid x:Name="EditSelectionInk" Opacity="0">
+                                            <Rectangle Width="1"
+                                                       Margin="0,8"
+                                                       HorizontalAlignment="Left"
+                                                       Fill="#59FFFFFF"/>
+                                            <!-- The four corners of the box, the pen taking the last one:
+                                                 the selection, to be edited. -->
+                                            <Canvas Width="16" Height="16"
+                                                    Margin="-1,0,0,0"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center">
+                                                <Path Stroke="{DynamicResource ToolbarPrimaryFg}"
+                                                      StrokeThickness="1.3"
+                                                      StrokeStartLineCap="Round"
+                                                      StrokeEndLineCap="Round"
+                                                      StrokeLineJoin="Round"
+                                                      Data="M1.8,5.6 V3.2 A1.4,1.4 0 0 1 3.2,1.8 H5.6 M10.4,1.8 H12.8 A1.4,1.4 0 0 1 14.2,3.2 V5.6 M5.6,14.2 H3.2 A1.4,1.4 0 0 1 1.8,12.8 V10.4 M12.94,8.4 A0.9,0.9 0 0 1 14.2,9.66 L9.88,13.98 L8.2,14.4 L8.62,12.72 Z"/>
+                                            </Canvas>
+                                        </Grid>
+                                    </Button>
+                                </Border>
                             </StackPanel>
-                        </Button>
+                        </Grid>
 
                         <!-- The bar is two halves and this is where they meet: everything left of the
                              rule is what the translation will be run with, everything right of it is
@@ -348,43 +423,40 @@
                                    Margin="14,9,10,9"
                                    Fill="{DynamicResource ToolbarDivider}"/>
 
-                        <!-- Toggle original / translated bubbles -->
-                        <Button x:Name="ToggleBtn"
-                                Style="{StaticResource ToolbarStackButton}"
+                        <!-- Toggle original / translated bubbles. Icons only from here to the gear:
+                             the words under them pushed the bar off the screen in the longer languages
+                             (#349), and the card in Controls/ToolbarLabel names each one instead.
+
+                             The before-and-after frame every photo editor uses for comparing two
+                             versions of a picture, which is what this does. A switch rather than a
+                             button, held down while the original is up, like 標記: with no word to
+                             change, the state has to be on the button itself, and an eye that is
+                             struck through or not leaves the reader to work out which of the two
+                             it means. -->
+                        <ToggleButton x:Name="ToggleBtn"
+                                Style="{StaticResource ToolbarIconActionToggleButton}"
                                 IsEnabled="False"
                                 Click="ToggleBtn_Click">
-                            <StackPanel>
-                                <Grid Style="{StaticResource ToolbarActionIcon}">
-                                  <Grid Style="{StaticResource ToolbarActionDrawing}">
-                                    <!-- A whole eye, both lids. Segoe's E890 draws the upper lid and the
-                                         pupil and nothing under them, which at 16px reads as an eyebrow
-                                         over a dot rather than as an eye. -->
-                                    <Path Style="{StaticResource ToolbarActionStroke}"
-                                          Data="M0.9,9 C3.3,5.1 5.9,3.2 9,3.2 C12.1,3.2 14.7,5.1 17.1,9
-                                                C14.7,12.9 12.1,14.8 9,14.8 C5.9,14.8 3.3,12.9 0.9,9 Z"/>
-                                    <Path Style="{StaticResource ToolbarActionStroke}"
-                                          Data="M11.5,9 A2.5,2.5 0 1 1 6.5,9 A2.5,2.5 0 1 1 11.5,9 Z"/>
-                                    <!-- The stroke through it, for while the original is the thing on
-                                         screen: pressing then puts it away again. -->
-                                    <Path x:Name="ToggleHideSlash"
-                                          Visibility="Collapsed"
-                                          Style="{StaticResource ToolbarActionStroke}"
-                                          Data="M2.4,15.6 L15.6,2.4"/>
-                                  </Grid>
-                                </Grid>
-                                <TextBlock x:Name="ToggleLabel"
-                                           Text="{DynamicResource S.Toolbar.ShowSource}"/>
-                            </StackPanel>
-                        </Button>
+                            <Grid Style="{StaticResource ToolbarActionIcon}" Margin="0">
+                              <Grid Style="{StaticResource ToolbarActionDrawing}">
+                                <Path Style="{StaticResource ToolbarActionStroke}"
+                                      Data="M3.6,3 H14.4 A1.6,1.6 0 0 1 16,4.6 V13.4 A1.6,1.6 0 0 1 14.4,15
+                                            H3.6 A1.6,1.6 0 0 1 2,13.4 V4.6 A1.6,1.6 0 0 1 3.6,3 Z"/>
+                                <Path Fill="{DynamicResource AppAccent}" Opacity="0.3"
+                                      Data="M9,3 H3.6 A1.6,1.6 0 0 0 2,4.6 V13.4 A1.6,1.6 0 0 0 3.6,15 H9 Z"/>
+                                <Path Style="{StaticResource ToolbarActionStroke}"
+                                      Data="M9,1.2 V16.8"/>
+                              </Grid>
+                            </Grid>
+                        </ToggleButton>
 
                         <!-- Copy the text currently represented by the selection. Before translation
                              this recognises the selection; afterwards it follows the source/translation
                              toggle and uses the result already held by the session. -->
                         <Button x:Name="CopyTextBtn"
-                                Style="{StaticResource ToolbarStackButton}"
+                                Style="{StaticResource ToolbarIconActionButton}"
                                 Click="CopyTextBtn_Click">
-                            <StackPanel>
-                                <Grid Style="{StaticResource ToolbarActionIcon}">
+                                <Grid Style="{StaticResource ToolbarActionIcon}" Margin="0">
                                   <Grid Style="{StaticResource ToolbarActionDrawing}">
                                     <!-- The double-page outline stays fixed so both states still read
                                          as copy actions; only the meaning of the copied content changes. -->
@@ -402,9 +474,6 @@
                                           Data="M6.9,14 L10.25,7 L13.6,14 M8.35,11 H12.15"/>
                                   </Grid>
                                 </Grid>
-                                <TextBlock x:Name="CopyTextLabel"
-                                           Text="{DynamicResource S.Toolbar.CopyText}"/>
-                            </StackPanel>
                         </Button>
 
                         <!-- Draw on the selection. Between the two copies because that is the order
@@ -413,11 +482,11 @@
                              makes sense of the picture - a screenshot taken after the marks has the
                              marks in it. -->
                         <ToggleButton x:Name="AnnotateBtn"
-                                Style="{StaticResource ToolbarStackToggleButton}"
+                                Style="{StaticResource ToolbarIconActionToggleButton}"
                                 ToolTip="{DynamicResource S.Toolbar.AnnotateHint}"
+                                AutomationProperties.Name="{DynamicResource S.Toolbar.Annotate}"
                                 Click="AnnotateBtn_Click">
-                            <StackPanel>
-                                <Grid Style="{StaticResource ToolbarActionIcon}">
+                                <Grid Style="{StaticResource ToolbarActionIcon}" Margin="0">
                                   <Grid Style="{StaticResource ToolbarActionDrawing}">
                                     <!-- A pen, nib down to the left, over the stroke it has just left
                                          behind. The mark matters as much as the pen does: a pen on its
@@ -447,16 +516,14 @@
                                           Data="M2.5,16.3 H15.5"/>
                                   </Grid>
                                 </Grid>
-                                <TextBlock Text="{DynamicResource S.Toolbar.Annotate}"/>
-                            </StackPanel>
                         </ToggleButton>
 
                         <!-- Copy current selection screenshot to clipboard -->
                         <Button x:Name="CopyShotBtn"
-                                Style="{StaticResource ToolbarStackButton}"
+                                Style="{StaticResource ToolbarIconActionButton}"
+                                AutomationProperties.Name="{DynamicResource S.Toolbar.Screenshot}"
                                 Click="CopyShotBtn_Click">
-                            <StackPanel>
-                                <Grid Style="{StaticResource ToolbarActionIcon}">
+                                <Grid Style="{StaticResource ToolbarActionIcon}" Margin="0">
                                   <Grid Style="{StaticResource ToolbarActionDrawing}">
                                     <!-- A full-size camera keeps the body and lens legible at 18px. -->
                                     <Grid x:Name="CopyShotCamera">
@@ -478,21 +545,6 @@
                                           Data="M3.2,9.6 L7.2,13.4 L14.8,4.6"/>
                                   </Grid>
                                 </Grid>
-                                <!-- Both labels always laid out, the one not showing only hidden, so
-                                     the button is as wide as the longer of the two either way: in a
-                                     language where 已複製 is the shorter word the bar would otherwise
-                                     shrink under the pointer, and everything right of it would move. -->
-                                <Grid>
-                                    <TextBlock x:Name="CopyShotLabel"
-                                               Text="{DynamicResource S.Toolbar.Screenshot}"
-                                               HorizontalAlignment="Center"/>
-                                    <TextBlock x:Name="CopyShotDoneLabel"
-                                               Text="{DynamicResource S.Main.CopiedTitle}"
-                                               Foreground="{DynamicResource AppSuccess}"
-                                               HorizontalAlignment="Center"
-                                               Visibility="Hidden"/>
-                                </Grid>
-                            </StackPanel>
                         </Button>
 
                         <!-- Open translation window. Named for what it opens rather than for the opening:
@@ -500,11 +552,11 @@
                              on the one thing the user already knows, and it cost the bar the width of two
                              characters. The tooltip still says the whole sentence for anyone who wants it. -->
                         <Button x:Name="OpenWindowBtn"
-                                Style="{StaticResource ToolbarStackButton}"
+                                Style="{StaticResource ToolbarIconActionButton}"
                                 ToolTip="{DynamicResource S.Toolbar.OpenWindowHint}"
+                                AutomationProperties.Name="{DynamicResource S.Toolbar.OpenWindow}"
                                 Click="OpenWindowBtn_Click">
-                            <StackPanel>
-                                <Grid Style="{StaticResource ToolbarActionIcon}">
+                                <Grid Style="{StaticResource ToolbarActionIcon}" Margin="0">
                                   <Grid Style="{StaticResource ToolbarActionDrawing}">
                                     <!-- Drawn like the other four rather than typed as E8A7, so the row
                                          is one set of strokes at one weight and one size. The glyph was
@@ -518,16 +570,19 @@
                                           Data="M9.4,8.6 L15.7,2.3 M11,2.2 H15.8 V7"/>
                                   </Grid>
                                 </Grid>
-                                <TextBlock Text="{DynamicResource S.Toolbar.OpenWindow}"/>
-                            </StackPanel>
                         </Button>
 
+                        <!-- A gear and 設定, where this was ⋯ and 顯示更多. Everything behind it is a
+                             switch that is kept between captures, which is what a gear promises; ⋯
+                             promises more things to do, and people looking for a setting did not look
+                             there. Just 設定: the bar is already 截圖翻譯's, so there is nothing else
+                             it could be the settings of. -->
                         <Button x:Name="MoreBtn" Style="{StaticResource ToolbarIconButton}"
                                 Width="30" Height="30" Margin="2,0,0,0"
-                                ToolTip="{DynamicResource S.Toolbar.ShowMore}"
-                                AutomationProperties.Name="{DynamicResource S.Toolbar.ShowMore}"
+                                ToolTip="{DynamicResource S.Shell.Settings}"
+                                AutomationProperties.Name="{DynamicResource S.Shell.Settings}"
                                 Click="MoreBtn_Click">
-                            <TextBlock Text="&#xE712;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="20"/>
+                            <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16"/>
                         </Button>
                         <!-- What capture translation keeps between captures, as opposed to what the bar
                              asks for each one. A menu rather than a settings sheet: one line per switch,
@@ -535,9 +590,17 @@
                              in a paragraph under it - the panel opens over the capture being looked at, so
                              every line it spends is a line of the capture it hides.
 
-                             一般 first because it is what most people come here for; 偵錯輔助 under it.
-                             The switches are the settings page's own keys, so the two places always
-                             agree - see SettingsService.UpdateCaptureOptions.
+                             Grouped by what each switch is about rather than by how often it is
+                             used (#445). 翻譯 first: whether a selection is translated as soon as it
+                             is drawn, and what the translation leaves out. 截圖 next, named after the
+                             camera button on the bar: everything that happens when it is pressed -
+                             saved as well, the capture closed after, and Ctrl+C pressing it. 其他
+                             last, with 偵錯輔助 at the very end. The old 一般 had grown into a drawer
+                             for anything that was not translation; three of its four switches were
+                             about 截圖, so the heading now says so. Three sections, the same rows,
+                             no deeper levels: the menu sits over a frozen capture and is read at a
+                             glance. The switches are the settings page's own keys, so the two places
+                             always agree - see SettingsService.UpdateCaptureOptions.
 
                              Its right edge is lined up under the button that opens it (MoreBtn_Click), so
                              it reads as coming out of that button rather than out of the bar. No close
@@ -546,7 +609,9 @@
                                Placement="Bottom" VerticalOffset="6"
                                AllowsTransparency="True" StaysOpen="False"
                                Opened="MorePopup_Opened" Closed="MorePopup_Closed">
-                            <Border x:Name="MorePanel" Width="280" Background="{DynamicResource ToolbarBg}"
+                            <!-- At least 280 and otherwise as wide as its longest line: the switch names are one line
+                                 each, and a fixed width cut the Korean ones off at the switch. -->
+                            <Border x:Name="MorePanel" MinWidth="280" Background="{DynamicResource ToolbarBg}"
                                     BorderBrush="{DynamicResource ToolbarBorder}" BorderThickness="1" CornerRadius="12"
                                     Padding="6" PreviewKeyDown="MorePopup_KeyDown">
                                 <StackPanel>
@@ -556,9 +621,49 @@
                                             <Setter Property="Foreground" Value="{DynamicResource AppTextSecondary}"/>
                                             <Setter Property="Margin" Value="10,6,10,4"/>
                                         </Style>
+                                        <!-- A section heading after the first: the gap above it is
+                                             what divides the sections, with no rule between them. -->
+                                        <Style x:Key="MoreSectionHeaderAfter" TargetType="TextBlock" BasedOn="{StaticResource MoreSectionHeader}">
+                                            <Setter Property="Margin" Value="10,12,10,4"/>
+                                        </Style>
+                                        <!-- What 過濾數字與縮寫 covers, in the card its info mark opens:
+                                             the realtime mode panel's FilterTag, tinted while the
+                                             switch is on and grey while it is off. Each tag's Tag is
+                                             the switch, handed over in code - the card is a popup of
+                                             its own, out of reach of an ElementName. -->
+                                        <Style x:Key="FilterTag" TargetType="ContentControl">
+                                            <Setter Property="Margin" Value="0,0,6,6"/>
+                                            <Setter Property="Focusable" Value="False"/>
+                                            <Setter Property="IsTabStop" Value="False"/>
+                                            <Setter Property="Template">
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="ContentControl">
+                                                        <Grid>
+                                                            <Border x:Name="Tint"
+                                                                    Background="{DynamicResource AppTextPrimary}"
+                                                                    Opacity="0.08"
+                                                                    CornerRadius="4"/>
+                                                            <TextBlock x:Name="Label"
+                                                                       Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                                                       FontFamily="{DynamicResource AppFont}"
+                                                                       FontSize="12"
+                                                                       Margin="7,1,7,2"
+                                                                       Foreground="{DynamicResource AppTextSecondary}"/>
+                                                        </Grid>
+                                                        <ControlTemplate.Triggers>
+                                                            <DataTrigger Binding="{Binding Tag.IsChecked, RelativeSource={RelativeSource Self}}" Value="True">
+                                                                <Setter TargetName="Tint" Property="Background" Value="{DynamicResource AppAccent}"/>
+                                                                <Setter TargetName="Tint" Property="Opacity" Value="0.2"/>
+                                                                <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource AppTextPrimary}"/>
+                                                            </DataTrigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
+                                            </Setter>
+                                        </Style>
                                     </StackPanel.Resources>
 
-                                    <TextBlock Text="{DynamicResource S.Toolbar.MoreGeneral}" Style="{StaticResource MoreSectionHeader}"/>
+                                    <TextBlock Text="{DynamicResource S.Toolbar.MoreTranslation}" Style="{StaticResource MoreSectionHeader}"/>
                                     <!-- Takes effect from the next selection: it is read the moment a
                                          selection is finished, and this one already was. -->
                                     <CheckBox x:Name="AutoTranslateSwitch" Style="{StaticResource ToolbarMenuToggle}"
@@ -566,6 +671,53 @@
                                               Content="{DynamicResource S.Toolbar.AutoTranslate}"
                                               ToolTip="{DynamicResource S.Settings.AutoTranslateCheck}"
                                               Checked="AutoTranslateSwitch_Changed" Unchecked="AutoTranslateSwitch_Changed"/>
+                                    <!-- Turned over the capture on screen as well as the next one: see
+                                         CaptureFilteredTranslation. No tooltip on the row: what it
+                                         covers is the info mark's card, and a second hint on the
+                                         row around it would open under the first. The mark itself
+                                         does not turn the switch - a press on it is taken there. -->
+                                    <CheckBox x:Name="FilterNumbersSwitch" Style="{StaticResource ToolbarMenuToggle}"
+                                              Tag="&#xE71C;"
+                                              AutomationProperties.Name="{DynamicResource S.Realtime.ProfileFilterNumbers}"
+                                              AutomationProperties.HelpText="{DynamicResource S.Realtime.ProfileFilterNumbersHint}"
+                                              Checked="FilterNumbersSwitch_Changed" Unchecked="FilterNumbersSwitch_Changed">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{DynamicResource S.Realtime.ProfileFilterNumbers}" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="FilterNumbersInfo"
+                                                       Text="&#xE946;"
+                                                       FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                                       FontSize="14"
+                                                       Foreground="{DynamicResource AppTextSecondary}"
+                                                       Background="Transparent"
+                                                       Padding="4,2"
+                                                       Margin="2,-2,0,-2"
+                                                       VerticalAlignment="Center"
+                                                       Cursor="Help"
+                                                       AutomationProperties.Name="{DynamicResource S.Toolbar.InfoIcon}"
+                                                       AutomationProperties.HelpText="{DynamicResource S.Realtime.ProfileFilterNumbersHint}"
+                                                       PreviewMouseLeftButtonDown="FilterNumbersInfo_PreviewMouseButton"
+                                                       PreviewMouseLeftButtonUp="FilterNumbersInfo_PreviewMouseButton">
+                                                <vc:HoverToolTip.Content>
+                                                    <StackPanel Width="300">
+                                                        <WrapPanel x:Name="FilterNumbersTags" Margin="0,2,0,2">
+                                                            <ContentControl Style="{StaticResource FilterTag}" Content="{DynamicResource S.Realtime.ProfileFilterTagNumbers}"/>
+                                                            <ContentControl Style="{StaticResource FilterTag}" Content="{DynamicResource S.Realtime.ProfileFilterTagNumberSymbols}"/>
+                                                            <ContentControl Style="{StaticResource FilterTag}" Content="{DynamicResource S.Realtime.ProfileFilterTagSymbols}"/>
+                                                            <ContentControl Style="{StaticResource FilterTag}" Content="{DynamicResource S.Realtime.ProfileFilterTagAbbreviations}"/>
+                                                        </WrapPanel>
+                                                        <TextBlock Text="{DynamicResource S.Realtime.ProfileFilterNumbersHint}"
+                                                                   Foreground="{DynamicResource AppTextSecondary}"
+                                                                   FontFamily="{DynamicResource AppFont}"
+                                                                   FontSize="12.5"
+                                                                   LineHeight="19"
+                                                                   TextWrapping="Wrap"/>
+                                                    </StackPanel>
+                                                </vc:HoverToolTip.Content>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </CheckBox>
+
+                                    <TextBlock Text="{DynamicResource S.Toolbar.MoreScreenshot}" Style="{StaticResource MoreSectionHeaderAfter}"/>
                                     <!-- Where to change the folder, not the folder itself. A folder picker
                                          or an Explorer window opened from this bar would land under the
                                          capture overlay, which is full screen and topmost; and the notice
@@ -581,6 +733,24 @@
                                             </StackPanel>
                                         </CheckBox.ToolTip>
                                     </CheckBox>
+                                    <!-- After 儲存截圖: both say what 截圖 does once the picture is
+                                         copied, and this one decides whether there is anything left
+                                         on screen afterwards. See CaptureSettings.CloseAfterCopy. -->
+                                    <CheckBox x:Name="CloseAfterCopySwitch" Style="{StaticResource ToolbarMenuToggle}"
+                                              Tag="&#xE8C8;"
+                                              Content="{DynamicResource S.Toolbar.CloseAfterCopy}"
+                                              ToolTip="{DynamicResource S.Toolbar.CloseAfterCopyTip}"
+                                              Checked="CloseAfterCopySwitch_Changed" Unchecked="CloseAfterCopySwitch_Changed"/>
+                                    <!-- Last of the three: it is a way of pressing 截圖, and the two above say what
+                                         pressing it does. Plain Ctrl+C only, and only once the selection is drawn;
+                                         see CaptureSettings.CopyOnCtrlC and CaptureCopyKey. -->
+                                    <CheckBox x:Name="CopyOnCtrlCSwitch" Style="{StaticResource ToolbarMenuToggle}"
+                                              Tag="&#xE765;"
+                                              Content="{DynamicResource S.Toolbar.CopyOnCtrlC}"
+                                              ToolTip="{DynamicResource S.Toolbar.CopyOnCtrlCTip}"
+                                              Checked="CopyOnCtrlCSwitch_Changed" Unchecked="CopyOnCtrlCSwitch_Changed"/>
+
+                                    <TextBlock Text="{DynamicResource S.Toolbar.MoreOther}" Style="{StaticResource MoreSectionHeaderAfter}"/>
                                     <!-- The model footer under this bar (CaptureSettings.ShowModelHint).
                                          This bar's own: the realtime page shows its line regardless.
                                          Put positively, like the two above it — ticked turns something on. -->
@@ -594,10 +764,54 @@
                                         </CheckBox.Tag>
                                     </CheckBox>
 
-                                    <!-- No rule between the sections: the heading and the gap above it
-                                         already divide them, and a line on top of both read as a seam. -->
-                                    <TextBlock Text="{DynamicResource S.Toolbar.DebugAssist}" Style="{StaticResource MoreSectionHeader}"
-                                               Margin="10,14,10,4"/>
+                                    <!-- 偵錯輔助 folds: the boxes are for reporting a problem, and open
+                                         they took half the menu from everyone else (#323). The heading
+                                         is the fold's handle, so the section keeps its place and its
+                                         name either way; while folded it says how many boxes are on,
+                                         because a box left on changes every capture and a folded
+                                         section would otherwise hide that it was. No rule between the
+                                         sections: the heading and the gap above it already divide
+                                         them, and a line on top of both read as a seam. -->
+                                    <ToggleButton x:Name="DebugAssistToggle"
+                                                  Margin="4,8,4,0"
+                                                  Cursor="Hand"
+                                                  Focusable="False"
+                                                  AutomationProperties.Name="{DynamicResource S.Toolbar.DebugAssist}"
+                                                  Checked="DebugAssistToggle_Changed" Unchecked="DebugAssistToggle_Changed">
+                                        <ToggleButton.Template>
+                                            <ControlTemplate TargetType="ToggleButton">
+                                                <Border x:Name="Root" Background="Transparent" CornerRadius="8" Padding="6,6,10,6">
+                                                    <ContentPresenter/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="Root" Property="Background" Value="{DynamicResource ToolbarGroupBg}"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </ToggleButton.Template>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{DynamicResource S.Toolbar.DebugAssist}"
+                                                       Style="{StaticResource MoreSectionHeader}" Margin="0"
+                                                       VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="1" x:Name="DebugAssistSummary"
+                                                       Style="{StaticResource MoreSectionHeader}" Margin="0,0,8,0"
+                                                       VerticalAlignment="Center"/>
+                                            <Path Grid.Column="2" x:Name="DebugAssistChevron"
+                                                  Style="{StaticResource DrawnMark}"
+                                                  Stroke="{DynamicResource AppTextSecondary}"
+                                                  StrokeThickness="1.2"
+                                                  Width="10" Height="6"
+                                                  Data="M1,1 L5,5 L9,1"
+                                                  RenderTransformOrigin="0.5,0.5"/>
+                                        </Grid>
+                                    </ToggleButton>
+                                    <StackPanel x:Name="DebugAssistBody" Visibility="Collapsed">
                                     <CheckBox x:Name="DebugGroupsSwitch" Style="{StaticResource ToolbarMenuToggle}"
                                               Content="{DynamicResource S.Settings.TextGroupBoxes}"
                                               ToolTip="{DynamicResource S.Settings.TextGroupBoxesHint}"
@@ -640,13 +854,28 @@
                                                          Content="{DynamicResource S.Debug.SourceAndTranslation}" Checked="DebugScope_Changed"/>
                                         </Grid>
                                     </StackPanel>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
                         </Popup>
 
-                        <!-- Close, set apart by the gap: everything left of it acts inside the session. -->
-                        <Button Content="&#x2715;"
+                        <!-- The name of whatever the pointer is on, and a line on what it does. One
+                             popup for the whole bar rather than a ToolTip per button: a ToolTip closes
+                             and reopens from scratch at every button, where this one slides across to
+                             the next while it is still up, so a pass along the row reads every name.
+                             The popup spans the bar and the card moves inside it; transparent pixels of
+                             a layered popup pass clicks through, and nothing here takes the mouse.
+                             The same card as the realtime control bar's; see Controls/ToolbarLabel. -->
+                        <ctl:ToolbarLabel x:Name="Labels"/>
+
+                        <!-- Close, set apart by the gap: everything left of it acts inside the session.
+                             E8BB rather than ✕ in the UI font, which sits 0.83px below centre; E8BB is
+                             exactly on it, and 9.5 keeps the old glyph's 9.4px of ink. -->
+                        <Button x:Name="CloseBtn"
+                                Content="&#xE8BB;"
                                 Style="{StaticResource ToolbarIconButton}"
+                                FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                FontSize="9.5"
                                 Width="30" Height="30"
                                 Margin="6,0,0,0"
                                 ToolTip="{DynamicResource S.Toolbar.Close}"
@@ -753,16 +982,23 @@
                                             Orientation="Horizontal"
                                             VerticalAlignment="Center"
                                             Margin="8,-2,0,0">
+                                    <!-- Icon-font glyphs for both: ⧉ and ✕ typed in the UI font sat
+                                         1.24px and 0.71px below the buttons' centres, so the pair was
+                                         neither centred nor level with each other. E8C8 and E8BB are
+                                         both exactly centred, at the same 10.5 / 8px of ink as before. -->
                                     <Button x:Name="NoticeCopyBtn"
-                                            Content="⧉"
+                                            Content="&#xE8C8;"
                                             Style="{StaticResource ToolbarIconButton}"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                            FontSize="12"
                                             ToolTip="{DynamicResource S.Toast.CopyMessage}"
                                             AutomationProperties.Name="{DynamicResource S.Toast.CopyMessage}"
                                             Click="NoticeCopyBtn_Click"/>
-                                    <!-- A hair smaller: ✕ carries more ink than ⧉ at the same size. -->
-                                    <Button Content="✕"
+                                    <!-- A hair smaller: ✕ carries more ink than the copy mark at the same size. -->
+                                    <Button Content="&#xE8BB;"
                                             Style="{StaticResource ToolbarIconButton}"
-                                            FontSize="11"
+                                            FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                                            FontSize="8"
                                             ToolTip="{DynamicResource S.Common.Close}"
                                             AutomationProperties.Name="{DynamicResource S.Common.Close}"
                                             Click="NoticeCloseBtn_Click"/>

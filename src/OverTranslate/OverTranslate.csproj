@@ -29,7 +29,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>icons\app.ico</ApplicationIcon>
     <StartupObject>OverTranslate.App</StartupObject>
-    <Version>2.6.0</Version>
+    <Version>2.14.0</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <!-- WFAC010 tells WinForms apps to declare DPI awareness through Application.SetHighDpiMode.
          This is a WPF app that only references WinForms types; ApplicationConfiguration.Initialize
@@ -44,8 +44,23 @@
     <!-- The self-contained runtime brings WPF/WinForms resource satellites for 13 cultures (built-in dialog text,
          exception messages). Keep the ones matching the UI languages the app ships (Resources\Strings.*.xaml);
          anyone else gets the neutral English built into the framework assemblies. About 4 MB compressed. -->
-    <SatelliteResourceLanguages>en;ja;ko;zh-Hans;zh-Hant</SatelliteResourceLanguages>
+    <SatelliteResourceLanguages>en;ja;ko;ru;zh-Hans;zh-Hant</SatelliteResourceLanguages>
   </PropertyGroup>
+
+  <!-- The runtime a self-contained publish carries is the newest patch the building SDK knows about, so it moves
+       whenever CI's setup-dotnet happens to pick up a new SDK. 2.8.0 got 8.0.32 that way and its delta grew to 14 MB,
+       13.4 MB of it .NET/WPF runtime files, while every local test (and 2.7.2) ran on 8.0.31. Pinned to 8.0.31 for
+       both runtime packs: Microsoft.NETCore.App, and Microsoft.WindowsDesktop.App, where the WPF/WinForms DLLs come
+       from (the .WPF and .WindowsForms profiles resolve to that same pack, so they are pinned with it).
+       RuntimeFrameworkVersion is not used because it also overrides the runtime pack version of
+       Microsoft.Windows.SDK.NET.Ref. Only the runtime packs move; the targeting packs stay whatever the SDK brings.
+       The update also lands on the SDK's entries for other target frameworks (an item condition cannot look at
+       their metadata outside a target); nothing here uses those. Remove this when moving to .NET 10; the condition
+       keeps it from pinning anything but net8.0 in the meantime. -->
+  <ItemGroup Condition="$(TargetFramework.StartsWith('net8.0'))">
+    <KnownFrameworkReference Update="Microsoft.NETCore.App;Microsoft.WindowsDesktop.App;Microsoft.WindowsDesktop.App.WPF;Microsoft.WindowsDesktop.App.WindowsForms"
+                             LatestRuntimeFrameworkVersion="8.0.31" />
+  </ItemGroup>
 
   <ItemGroup>
     <ApplicationDefinition Remove="App.xaml" />
@@ -54,8 +69,16 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>Never</CopyToPublishDirectory>
     </None>
+    <None Update="localai\**">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="ocrmodels\**">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <!-- Korean is a language pack (ocrmodels\lang-korean.json), downloaded when first chosen. The copy
+         stays in the repository for the tests and the OCR harness, which link it in themselves. -->
+    <None Update="ocrmodels\onnx\korean\**">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
     </None>
     <None Update="NLog.config">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
@@ -71,8 +94,14 @@
       <Link>%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <!-- Also as a file: the notification registration points Windows at it (NotificationIdentityService). -->
+    <None Update="icons\app.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <EmbeddedResource Include="icons\app.ico" />
     <EmbeddedResource Include="icons\app-compact.ico" />
+    <!-- English words of two to five letters from SCOWL (tools/build-short-words.py), for RealtimeHiddenText. -->
+    <EmbeddedResource Include="Resources\WordLists\english-short-words.txt" LogicalName="OverTranslate.EnglishShortWords.txt" />
     <Resource Include="Resources\Cursors\capture_crosshair.cur" />
   </ItemGroup>
 

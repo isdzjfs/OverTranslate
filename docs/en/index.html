@@ -27,7 +27,7 @@
 <link rel="icon" type="image/svg+xml" href="../images/icon.svg" />
 <link rel="apple-touch-icon" sizes="180x180" href="../images/icon/apple-touch-icon.png" />
 <link rel="preconnect" href="https://img.shields.io" />
-<link rel="stylesheet" href="../site/styles.css?v=a651649ecc" />
+<link rel="stylesheet" href="../site/styles.css?v=8471a6b84e" />
 <script>
   (function () {
     var d = document.documentElement;
@@ -173,14 +173,14 @@
       </li>
       <li class="card">
         <a class="card__link" href="#realtime">
-          <span class="card__kbd" data-i18n="features.realtime.launch">From the main window</span>
+          <span class="card__kbd">Ctrl + Alt + S</span>
           <h3 data-i18n="features.realtime.title">Real-time Translation</h3>
           <p data-i18n="features.realtime.body">Select an area of a video, a game or a comic; the text is recognised continuously and shown right on it.</p>
         </a>
       </li>
       <li class="card">
         <a class="card__link" href="#lookup">
-          <span class="card__kbd">Ctrl + Alt + Q</span>
+          <span class="card__kbd">Ctrl + C + C</span>
           <h3 data-i18n="features.lookup.title">Quick Lookup</h3>
           <p data-i18n="features.lookup.body">Select some text and a compact translation popup opens; it can be pinned to stay on screen.</p>
         </a>
@@ -188,7 +188,7 @@
       <li class="card">
         <a class="card__link" href="#quick-translate">
           <span class="card__kbd">Ctrl + Alt + E</span>
-          <h3 data-i18n="features.quick.title">Quick Translate</h3>
+          <h3 data-i18n="features.quick.title">In-place Translation</h3>
           <p data-i18n="features.quick.body">Select some text and press the hotkey to translate it and replace it in place.</p>
         </a>
       </li>
@@ -201,7 +201,20 @@
       </li>
     </ul>
 
-    <p class="note reveal" data-i18n="features.note">The app screenshots on this site all show the Traditional Chinese interface. In the app itself you can switch between 繁體中文, 简体中文, English, 日本語 and 한국어.</p>
+    <details class="note note--langs reveal">
+      <summary>
+        <span data-i18n="features.note">The app screenshots on this site all show the Traditional Chinese interface; the app itself can be switched to several languages.</span>
+        <span class="note__more" data-i18n="features.note.more">See the supported interface languages</span>
+      </summary>
+      <ul class="langlist">
+        <li lang="zh-Hant">繁體中文</li>
+        <li lang="zh-Hans">简体中文</li>
+        <li lang="en">English</li>
+        <li lang="ja">日本語</li>
+        <li lang="ko">한국어</li>
+        <li lang="ru">Русский</li>
+      </ul>
+    </details>
   </div>
 </section>
 
@@ -211,7 +224,27 @@
       <div class="split__text reveal">
         <p class="kicker" data-i18n="capture.kicker">Screenshot Translation</p>
         <h2 class="h2" data-i18n="capture.title">Select an area, and the translation covers the original</h2>
-        <p data-i18n="capture.body1">Press the hotkey, select the area you want translated, and the text on screen is read with OCR and translated. Works on web pages, PDFs, images, manga, video and games, and recognises Traditional Chinese, Simplified Chinese, English, Japanese and Korean automatically.</p>
+        <p data-i18n="capture.body1">Press the hotkey and select an area to read and translate the text on screen. Works on web pages, PDFs, images, manga, video and games.</p>
+        <!-- data-collapse：只先列出前幾個，其餘收在「查看全部」後面，展開後同一顆可以再收起。
+             語言會一直加，全列出來會擠成一大片；沒有 JS 時照樣全部顯示。 -->
+        <div class="langs" data-collapse="5">
+          <span class="langs__label" data-i18n="capture.langs.label">Recognises</span>
+          <ul class="langs__list">
+            <li data-i18n="capture.langs.zht">Traditional Chinese</li>
+            <li data-i18n="capture.langs.zhs">Simplified Chinese</li>
+            <li data-i18n="capture.langs.en">English</li>
+            <li data-i18n="capture.langs.ja">Japanese</li>
+            <li data-i18n="capture.langs.ko">Korean</li>
+            <li data-i18n="capture.langs.de">German</li>
+            <li data-i18n="capture.langs.es">Spanish</li>
+            <li data-i18n="capture.langs.fr">French</li>
+            <li data-i18n="capture.langs.it">Italian</li>
+            <li data-i18n="capture.langs.pt">Portuguese</li>
+            <li data-i18n="capture.langs.ru">Russian</li>
+            <li data-i18n="capture.langs.uk">Ukrainian</li>
+            <li class="langs__toggle" hidden><button type="button" class="langs__more" aria-expanded="false" data-less="Show less" data-i18n-attr="data-less|capture.langs.less" data-i18n="capture.langs.more">Show all</button></li>
+          </ul>
+        </div>
         <aside class="aside">
           <p data-i18n="capture.tray">The main window can be closed — the app stays in the system tray, so there is no need to keep it open.</p>
         </aside>
@@ -219,7 +252,7 @@
 
       <div class="split__media reveal">
         <figure class="shot shot--plain">
-          <img src="../images/翻譯比對圖.png" width="1407" height="966" alt="English search results before and after translation" data-i18n-attr="alt|shot.capture.overview" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/翻譯比對圖.png" width="1301" height="948" alt="English search results before and after translation" data-i18n-attr="alt|shot.capture.overview" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -241,9 +274,9 @@
       </figure>
       <figure class="shot">
         <div class="compare compare--comic" data-compare>
-          <img class="compare__img" src="../images/截圖翻譯1-後.png" width="842" height="1305" alt="A comic page after translation" data-i18n-attr="alt|shot.comicpage.after" loading="lazy" decoding="async" />
+          <img class="compare__img" src="../images/截圖翻譯1-後.png" width="872" height="1344" alt="A comic page after translation" data-i18n-attr="alt|shot.comicpage.after" loading="lazy" decoding="async" />
           <div class="compare__clip">
-            <img class="compare__img" src="../images/截圖翻譯1-前.png" width="842" height="1305" alt="The same comic page in Japanese" data-i18n-attr="alt|shot.comicpage.before" loading="lazy" decoding="async" />
+            <img class="compare__img" src="../images/截圖翻譯1-前.png" width="872" height="1344" alt="The same comic page in Japanese" data-i18n-attr="alt|shot.comicpage.before" loading="lazy" decoding="async" />
           </div>
           <span class="compare__tag compare__tag--before" data-i18n="compare.before">Original</span>
           <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
@@ -262,12 +295,12 @@
         <ul class="ticks">
           <li><strong data-i18n="capture.tool1.title">Copy text</strong><span data-i18n="capture.tool1.body">Copies the recognized text to the clipboard without translating it.</span></li>
           <li><strong data-i18n="capture.tool2.title">Screenshot</strong><span data-i18n="capture.tool2.body">Copies the selected area to the clipboard, and saves a file too when "Save screenshots" is on.</span></li>
-          <li><strong data-i18n="capture.tool3.title">Annotate</strong><span data-i18n="capture.tool3.body">Mark up the capture with the pen tools, then copy or save what you drew.</span></li>
+          <li><strong data-i18n="capture.tool3.title">Annotate</strong><span data-i18n="capture.tool3.body">Mark up the capture with the pen, text and other tools, then copy or save what you drew.</span></li>
         </ul>
       </div>
       <div class="split__media">
         <figure class="shot shot--plain">
-          <img src="../images/截圖翻譯-標記.png" width="1504" height="542" alt="The annotate tools on the screenshot toolbar" data-i18n-attr="alt|shot.annotate" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/截圖翻譯-標記.png" width="1295" height="815" alt="The annotate tools on the screenshot toolbar" data-i18n-attr="alt|shot.annotate" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -288,32 +321,62 @@
         <p data-i18n="realtime.fact1.body">Capture the whole screen, or just one window.</p>
       </div>
       <div class="fact">
-        <h3 data-i18n="realtime.fact2.title">Pause and resume any time</h3>
-        <p data-i18n="realtime.fact2.body">Pausing shows the original text without shutting it down.</p>
+        <h3 data-i18n="realtime.fact2.title">Adjust while translating</h3>
+        <p data-i18n="realtime.fact2.body">Switch the translation service, languages and appearance on the fly, without starting over.</p>
       </div>
     </div>
 
     <div class="tabs__float" data-tabs-float>
-      <span class="tabs__float-label" data-i18n="realtime.mode.float">Mode</span>
-      <button type="button" data-tab-go="tab-prose" tabindex="-1" data-i18n="realtime.mode.prose">Subtitles / Comics</button>
-      <button type="button" data-tab-go="tab-ui" tabindex="-1" data-i18n="realtime.mode.ui">Game / UI</button>
+      <span class="tabs__float-label" data-i18n="realtime.mode.float">Type</span>
+      <button type="button" data-tab-go="tab-prose" tabindex="-1" data-i18n="realtime.mode.prose">Subtitles & Comics</button>
+      <button type="button" data-tab-go="tab-ui" tabindex="-1" data-i18n="realtime.mode.ui">Games & UI</button>
     </div>
 
     <div class="tabs reveal" data-tabs>
-      <h3 class="tabs__title" data-i18n="realtime.mode.title">Pick the mode that fits what is on screen</h3>
-      <div class="tabs__bar" role="tablist" aria-label="Real-time translation modes" data-i18n-attr="aria-label|a11y.tabs">
+      <h3 class="tabs__title" data-i18n="realtime.mode.title">Examples by screen type</h3>
+      <div class="tabs__bar" role="tablist" aria-label="Screen types" data-i18n-attr="aria-label|a11y.tabs">
         <span class="tabs__ink" data-tabs-ink aria-hidden="true"></span>
-        <button type="button" role="tab" id="tab-prose" aria-controls="panel-prose" aria-selected="true" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.prose">Subtitles / Comics</span><span class="tabs__hint" data-i18n="realtime.mode.prose.hint">Video subtitles, story dialogue, comics</span></button>
-        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" tabindex="-1" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.ui">Game / UI</span><span class="tabs__hint" data-i18n="realtime.mode.ui.hint">Game UI, chat windows, menus</span></button>
+        <button type="button" role="tab" id="tab-prose" aria-controls="panel-prose" aria-selected="true" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.prose">Subtitles & Comics</span><span class="tabs__hint" data-i18n="realtime.mode.prose.hint">Video subtitles, story dialogue, comics</span></button>
+        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" tabindex="-1" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.ui">Games & UI</span><span class="tabs__hint" data-i18n="realtime.mode.ui.hint">Game UI, chat windows, menus</span></button>
       </div>
 
       <div class="tabs__panel" id="panel-prose" role="tabpanel" aria-labelledby="tab-prose" data-tabpanel>
+        <div class="grid2 prose__screens">
+          <figure class="shot">
+            <div class="compare compare--video" data-compare>
+              <img class="compare__img" src="../images/即時翻譯1-對話遊戲翻譯.png" width="1920" height="1081" alt="Game character dialogue after real-time translation" data-i18n-attr="alt|shot.story1.after" loading="lazy" decoding="async" />
+              <div class="compare__clip">
+                <img class="compare__img" src="../images/即時翻譯1-對話遊戲框.png" width="1920" height="1081" alt="Game character dialogue with the area selected" data-i18n-attr="alt|shot.story1.before" loading="lazy" decoding="async" />
+              </div>
+              <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
+              <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
+              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Drag to compare the original and the translation" data-i18n-attr="aria-label|a11y.compare">
+                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+              </div>
+            </div>
+            <figcaption class="src" data-i18n-html="realtime.cap.story1">Game screen from <a href="https://store.steampowered.com/app/1145360/" target="_blank" rel="noopener">Hades</a></figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="compare compare--video" data-compare>
+              <img class="compare__img" src="../images/即時翻譯2-對話遊戲翻譯.png" width="2560" height="1440" alt="Game story dialogue after real-time translation" data-i18n-attr="alt|shot.story2.after" loading="lazy" decoding="async" />
+              <div class="compare__clip">
+                <img class="compare__img" src="../images/即時翻譯2-對話遊戲框.png" width="2560" height="1440" alt="Game story dialogue with the area selected" data-i18n-attr="alt|shot.story2.before" loading="lazy" decoding="async" />
+              </div>
+              <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
+              <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
+              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Drag to compare the original and the translation" data-i18n-attr="aria-label|a11y.compare">
+                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+              </div>
+            </div>
+            <figcaption class="src" data-i18n-html="realtime.cap.story2">Game screen from <a href="https://store.steampowered.com/app/3101040" target="_blank" rel="noopener">Magical Girl Witch Trials</a></figcaption>
+          </figure>
+        </div>
         <div class="grid2 prose__comics">
           <figure class="shot">
             <div class="compare compare--comicai" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-漫畫翻譯.png" width="786" height="1291" alt="An AI-generated comic after real-time translation" data-i18n-attr="alt|shot.comicai.after" loading="lazy" decoding="async" />
+              <img class="compare__img" src="../images/即時翻譯-漫畫翻譯.png" width="860" height="1293" alt="An AI-generated comic after real-time translation" data-i18n-attr="alt|shot.comicai.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-漫畫框.png" width="786" height="1291" alt="The AI-generated comic with the area selected" data-i18n-attr="alt|shot.comicai.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯-漫畫框.png" width="860" height="1293" alt="The AI-generated comic with the area selected" data-i18n-attr="alt|shot.comicai.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
@@ -325,9 +388,9 @@
           </figure>
           <figure class="shot">
             <div class="compare compare--tall" data-compare>
-              <img class="compare__img" src="../images/即時翻譯1-漫畫翻譯.png" width="1048" height="1343" alt="A comic page after real-time translation" data-i18n-attr="alt|shot.comic.after" loading="lazy" decoding="async" />
+              <img class="compare__img" src="../images/即時翻譯1-漫畫翻譯.png" width="960" height="1394" alt="A comic page after real-time translation" data-i18n-attr="alt|shot.comic.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯1-漫畫框.png" width="1048" height="1343" alt="The same comic page in Japanese" data-i18n-attr="alt|shot.comic.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯1-漫畫框.png" width="960" height="1394" alt="The same comic page in Japanese" data-i18n-attr="alt|shot.comic.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
@@ -336,36 +399,6 @@
               </div>
             </div>
             <figcaption class="src" data-i18n-html="realtime.cap.comic">Comic by <a href="https://x.com/kiyo_mariari/status/2101991547877429535?s=20" target="_blank" rel="noopener">@kiyo_mariari</a></figcaption>
-          </figure>
-        </div>
-        <div class="grid2 prose__screens">
-          <figure class="shot">
-            <div class="compare compare--video" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-影片翻譯.png" width="1920" height="1080" alt="Video subtitles after real-time translation" data-i18n-attr="alt|shot.video.after" loading="lazy" decoding="async" />
-              <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-影片框.png" width="1920" height="1080" alt="Video subtitles with the area selected" data-i18n-attr="alt|shot.video.before" loading="lazy" decoding="async" />
-              </div>
-              <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
-              <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
-              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Drag to compare the original and the translation" data-i18n-attr="aria-label|a11y.compare">
-                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
-              </div>
-            </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.video">Video from <a href="https://www.youtube.com/watch?v=Tsmf4dkigbw" target="_blank" rel="noopener">BanG Dream! Girls Band Party!☆PICO～OHMORI～</a></figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="compare compare--video" data-compare>
-              <img class="compare__img" src="../images/即時翻譯2-對話遊戲翻譯.png" width="2557" height="1437" alt="Game story dialogue after real-time translation" data-i18n-attr="alt|shot.story2.after" loading="lazy" decoding="async" />
-              <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯2-對話遊戲框.png" width="2557" height="1437" alt="Game story dialogue with the area selected" data-i18n-attr="alt|shot.story2.before" loading="lazy" decoding="async" />
-              </div>
-              <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
-              <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
-              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Drag to compare the original and the translation" data-i18n-attr="aria-label|a11y.compare">
-                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
-              </div>
-            </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.story2">Game screen from <a href="https://store.steampowered.com/app/3101040" target="_blank" rel="noopener">Magical Girl Witch Trials</a></figcaption>
           </figure>
         </div>
       </div>
@@ -391,10 +424,10 @@
             <figcaption class="src" data-i18n-html="realtime.cap.chat">Game screen from <a href="https://store.steampowered.com/app/1056640/Phantasy_Star_Online_2_New_Genesis/" target="_blank" rel="noopener">Phantasy Star Online 2 New Genesis</a></figcaption>
           </figure>
           <figure class="shot">
-            <div class="compare" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-遊戲翻譯.png" width="2557" height="1437" alt="A game interface after real-time translation" data-i18n-attr="alt|shot.game.after" loading="lazy" decoding="async" />
+            <div class="compare compare--menu" data-compare>
+              <img class="compare__img" src="../images/即時翻譯-遊戲翻譯.png" width="989" height="679" alt="A game interface after real-time translation" data-i18n-attr="alt|shot.game.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-遊戲翻譯框.png" width="2557" height="1437" alt="A game interface with the area selected" data-i18n-attr="alt|shot.game.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯-遊戲翻譯框.png" width="989" height="679" alt="A game interface with the area selected" data-i18n-attr="alt|shot.game.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
@@ -402,21 +435,48 @@
                 <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
               </div>
             </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.game">Game screen from <a href="https://store.steampowered.com/app/774801/Crab_Champions/" target="_blank" rel="noopener">Crab Champions</a></figcaption>
+            <figcaption class="src" data-i18n-html="realtime.cap.game">Game screen from <a href="https://game.watch.impress.co.jp/docs/news/417727.html" target="_blank" rel="noopener">FINAL FANTASY IV Complete Collection</a></figcaption>
           </figure>
         </div>
       </div>
     </div>
     <p class="shots__note reveal" data-i18n="compare.note">All translation comparisons above are real results from running OverTranslate.</p>
 
+    <div class="split split--reverse split--media-wide subsection reveal">
+      <div class="split__text">
+        <h3 class="h3" data-i18n="realtime.side.title">Compare with original, translation shown separately</h3>
+        <p data-i18n="realtime.side.body">Turn on "Compare with original" from the floating bar to keep the original screen as it is and show the translation in a separate compare box, so the two are easy to check against each other.</p>
+        <aside class="aside">
+          <p data-i18n="realtime.side.note">The compare box can be dragged, resized or closed individually.</p>
+        </aside>
+      </div>
+      <div class="split__media">
+        <figure class="shot">
+          <div class="compare compare--video" data-compare>
+            <img class="compare__img" src="../images/即時翻譯-原文對照0-後.png" width="1919" height="1079" alt="Original text kept, with the translation in the compare box below" data-i18n-attr="alt|shot.side.after" loading="lazy" decoding="async" />
+            <div class="compare__clip">
+              <img class="compare__img" src="../images/即時翻譯-原文對照0-前.png" width="1919" height="1079" alt="The reading area and its compare box while being set up" data-i18n-attr="alt|shot.side.before" loading="lazy" decoding="async" />
+            </div>
+            <span class="compare__tag compare__tag--before" data-i18n="compare.select">Selection</span>
+            <span class="compare__tag compare__tag--after" data-i18n="compare.after">Translated</span>
+            <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="Drag to compare the original and the translation" data-i18n-attr="aria-label|a11y.compare">
+              <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+            </div>
+          </div>
+          <figcaption class="src" data-i18n-html="realtime.cap.side">Video from <a href="https://www.youtube.com/watch?v=nPv1dBYawZQ" target="_blank" rel="noopener">millsage「everscape」</a></figcaption>
+        </figure>
+      </div>
+    </div>
+
     <div class="split subsection reveal">
       <div class="split__text">
-        <h3 class="h3" data-i18n="realtime.look.title">The look can be adjusted to suit</h3>
-        <p data-i18n="realtime.look.body">Text and background colour can follow the screen or be fixed, and the background opacity, border and preview are adjustable too.</p>
+        <h3 class="h3" data-i18n="realtime.look.title">Adjust anything mid-translation</h3>
+        <p data-i18n="realtime.look.body">From the floating bar, switch the translation service and languages, adjust the mode and appearance, or hide the translation to see the original screen or pause; changes apply right away, without starting over.</p>
       </div>
       <div class="split__media">
         <figure class="shot shot--app">
-          <img src="../images/即時翻譯視窗預覽_en.png" width="1513" height="912" alt="The real-time translation appearance settings in OverTranslate" data-i18n-attr="alt|shot.realtimeapp" data-loc-img="即時翻譯視窗預覽" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/即時翻譯功能預覽_en.png" width="1563" height="1148" alt="Real-time translation running with the Mode and Appearance panels open" data-i18n-attr="alt|shot.realtimeapp" data-loc-img="即時翻譯功能預覽" loading="lazy" decoding="async" data-zoom />
+          <figcaption class="src" data-i18n-html="realtime.cap.look">Game screen from <a href="https://pokemon.fandom.com/wiki/File:Thunderbolt_FRLG.png" target="_blank" rel="noopener">Pokémon FireRed / LeafGreen</a></figcaption>
         </figure>
       </div>
     </div>
@@ -448,11 +508,11 @@
     <div class="grid2 tools">
       <article class="tool reveal" id="quick-translate">
         <div class="tool__head">
-          <h3 class="h3" data-i18n="features.quick.title">Quick Translate</h3>
+          <h3 class="h3" data-i18n="features.quick.title">In-place Translation</h3>
         </div>
         <p data-i18n="more.quick.body">Select some text and press the hotkey: the translation is pasted straight over it with no window opening at all, in any field that accepts typed text.</p>
         <figure class="shot shot--plain">
-          <img src="../images/快速翻譯.png" width="1672" height="941" alt="Quick Translate replacing the selected text" data-i18n-attr="alt|shot.quick" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/快速翻譯.png" width="1672" height="941" alt="In-place Translation replacing the selected text" data-i18n-attr="alt|shot.quick" loading="lazy" decoding="async" data-zoom />
         </figure>
       </article>
       <article class="tool reveal" id="text-translate">
@@ -474,41 +534,84 @@
     <header class="sectionhead reveal">
       <p class="kicker" data-i18n="engines.kicker">Translation services</p>
       <h2 class="h2" data-i18n="engines.title">Several translation services built in</h2>
-      <p class="sectionlede" data-i18n="engines.lede">The built-in services work as soon as the app is installed — no account to register, no API key to apply for.</p>
+      <p class="sectionlede" data-i18n="engines.lede">The built-in services work as soon as the app is installed — no account or API key needed. You can also switch to DeepL or AI translation when you need to.</p>
     </header>
 
-    <ul class="engines reveal">
+    <h3 class="enginegroup reveal" data-i18n="engines.group.general">General services</h3>
+    <ul class="engines engines--general reveal">
       <li class="engine">
-        <h3>Microsoft <span data-i18n="engines.ms.suffix">Translator</span></h3>
-        <p data-i18n="engines.ms.body">Stable and quick to respond</p>
+        <h3 data-i18n="engines.google.name">Google Translate (Standard)</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.googlebeta.name">Google Translate (Beta)</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.bing.name">Bing Translator</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.ms.name">Microsoft Translator</h3>
         <span class="pill pill--default" data-i18n="engines.badge.default">Default</span>
       </li>
       <li class="engine">
-        <h3>Bing <span data-i18n="engines.bing.suffix">Translator</span></h3>
-        <p data-i18n="engines.bing.body">Good translation quality</p>
-        <span class="pill" data-i18n="engines.badge.free">No setup</span>
+        <h3 data-i18n="engines.youdao.name">Youdao Translate</h3>
       </li>
       <li class="engine">
-        <h3>Google <span data-i18n="engines.google.suffix">Translate</span></h3>
-        <p data-i18n="engines.google.body">Well-rounded, good for everyday use</p>
-        <span class="pill" data-i18n="engines.badge.free">No setup</span>
+        <h3 data-i18n="engines.tencent.name">Tencent Translate</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.yandex.name">Yandex</h3>
       </li>
     </ul>
 
-    <div class="split split--tight">
-      <div class="split__text reveal">
-        <h3 class="h3" data-i18n="engines.fallback.title">Translation failures</h3>
-        <p data-i18n="engines.fallback.body">Translation uses only the selected engine. A failed request shows an error without automatic retry or switching services. Successful mixed-language results may be corrected when a foreign clause was left untranslated.</p>
+    <h3 class="enginegroup reveal" data-i18n="engines.group.custom">Customizable services</h3>
+    <ul class="engines engines--custom reveal">
+      <li class="engine">
+        <h3 data-i18n="engines.deepl.name">DeepL</h3>
+        <span class="pill" data-i18n="engines.deepl.pill">API key required</span>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.localai.name">AI (Local)</h3>
+        <span class="pill" data-i18n="engines.localai.pill">Dedicated GPU required</span>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.openai.name">OpenAI</h3>
+        <span class="pill" data-i18n="engines.openai.pill">OpenAI-compatible API</span>
+      </li>
+    </ul>
+
+    <div class="enginenotes reveal">
+      <div class="enginenote enginenote--card">
+        <div class="enginenote__head">
+          <h3 class="h3" data-i18n="engines.localai.title">AI (Local)</h3>
+          <span class="pill pill--default" data-i18n="engines.localai.badge">Built-in models</span>
+        </div>
+        <p data-i18n-html="engines.localai.body">Translation built into OverTranslate — just download a model the first time you use it.<br>No other tools to install, no API key needed, and nothing goes over the network while translating.<br>Earlier translations are taken into account, so names, terms and tone stay consistent across subtitles and dialogue.</p>
+        <div class="enginenote__foot">
+          <ul class="chips">
+            <li data-i18n="engines.localai.chip1">Runs on a dedicated GPU</li>
+            <li data-i18n="engines.localai.chip2">Offline translation</li>
+            <li data-i18n="engines.localai.chip3">Uses context</li>
+            <li data-i18n="engines.localai.chip4">Glossary</li>
+          </ul>
+        </div>
       </div>
-      <div class="split__text reveal">
-        <h3 class="h3" data-i18n="engines.advanced.title">External services and AI models</h3>
-        <p data-i18n="engines.advanced.body">Beyond the built-in services you can add other translation services of your own, or translate with a local AI model. Neither is required for everyday use.</p>
-        <p>
+      <div class="enginenote enginenote--card">
+        <div class="enginenote__head">
+          <h3 class="h3" data-i18n="engines.openai.title">OpenAI</h3>
+          <span class="pill pill--default" data-i18n="engines.openai.badge">Custom models and prompts</span>
+        </div>
+        <p data-i18n-html="engines.openai.body">Connects to any OpenAI-compatible API, whether a local tool such as Ollama or LM Studio or a cloud service such as OpenRouter.<br>Choose your own model and prompt; earlier translations are taken into account here too.</p>
+        <div class="enginenote__foot">
           <a class="textlink" href="https://github.com/Hon-Lu/OverTranslate/blob/main/docs/guides/OLLAMA_GUIDE.en.md" data-loc-href="ollama" target="_blank" rel="noopener">
             <span data-i18n="engines.advanced.link">Setting up a local AI model</span>
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 18 18 6M9 6h9v9"/></svg>
           </a>
-        </p>
+          <ul class="chips">
+            <li data-i18n="engines.openai.chip1">Local or cloud</li>
+            <li data-i18n="engines.openai.chip2">Custom models and prompts</li>
+            <li data-i18n="engines.openai.chip3">Glossary</li>
+          </ul>
+        </div>
       </div>
     </div>
   </div>
@@ -550,11 +653,9 @@
         <p class="kicker" data-i18n="settings.kicker">Settings</p>
         <h2 class="h2" data-i18n="settings.title">Set it up the way you work</h2>
         <ul class="ticks">
-          <li><strong data-i18n="settings.1.title">Interface language</strong><span data-i18n="settings.1.body">Traditional Chinese, Simplified Chinese, English, Japanese and Korean, applied immediately; on first launch it follows your Windows display language.</span></li>
-          <li><strong data-i18n="settings.2.title">Hotkeys</strong><span data-i18n="settings.2.body">Key combinations, single keys, mouse buttons and gamepad buttons all work, and each can be set to whatever suits you.</span></li>
-          <li><strong data-i18n="settings.3.title">Theme</strong><span data-i18n="settings.3.body">Light and dark.</span></li>
-          <li><strong data-i18n="settings.4.title">Auto translate</strong><span data-i18n="settings.4.body">Translates as soon as the screenshot area is selected, with no button left to press.</span></li>
-          <li><strong data-i18n="settings.5.title">Run at startup and save screenshots</strong><span data-i18n="settings.5.body">Launch automatically with Windows, and save captures automatically to a folder of your choice.</span></li>
+          <li><strong data-i18n="settings.1.title">Interface language</strong><span data-i18n="settings.1.body">Applied immediately; on first launch it follows your Windows display language.</span></li>
+          <li><strong data-i18n="settings.2.title">Hotkeys</strong><span data-i18n="settings.2.body">Key combinations, single keys, double presses (such as Ctrl + C + C), mouse buttons and gamepad buttons all work, and each can be set to whatever suits you.</span></li>
+          <li><strong data-i18n="settings.models.title">Recognition models</strong><span data-i18n="settings.models.body">Download or remove the recognition languages and manga vertical-text models that aren't built in.</span></li>
         </ul>
         <p>
           <a class="textlink" href="https://github.com/Hon-Lu/OverTranslate/blob/main/README.md" data-loc-href="readme" target="_blank" rel="noopener">
@@ -565,7 +666,7 @@
       </div>
       <div class="split__media reveal">
         <figure class="shot shot--app">
-          <img src="../images/設定頁_en.png" width="1582" height="882" alt="The OverTranslate settings page" data-i18n-attr="alt|shot.settings" data-loc-img="設定頁" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/設定頁_en.png" width="1600" height="950" alt="The OverTranslate settings page" data-i18n-attr="alt|shot.settings" data-loc-img="設定頁" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -626,7 +727,7 @@
       <ul class="ticks ticks--compact">
         <li><strong data-i18n="download.req.1.title">Operating system</strong><span data-i18n="download.req.1.body">Windows 10 / 11. In real-time translation, screen capture needs Windows 11 24H2 or later and window capture needs Windows 10 1903 or later.</span></li>
         <li><strong data-i18n="download.req.2.title">Runtime</strong><span data-i18n="download.req.2.body">The installer bundles everything needed; nothing else to install.</span></li>
-        <li><strong data-i18n="download.req.3.title">Advanced options</strong><span data-i18n="download.req.3.body">DeepL and a self-hosted AI model need your own key or endpoint; the built-in services need no setup.</span></li>
+        <li><strong data-i18n="download.req.3.title">Advanced options</strong><span data-i18n="download.req.3.body">DeepL and OpenAI need your own key or endpoint, and AI (Local) needs a dedicated graphics card; the built-in services need no setup.</span></li>
       </ul>
     </div>
   </div>
@@ -684,6 +785,6 @@
   </button>
 </div>
 
-<script src="../site/app.js?v=03618d89f2" defer></script>
+<script src="../site/app.js?v=09a0128798" defer></script>
 </body>
 </html>

@@ -28,11 +28,52 @@ public enum AnnotationTool
     /// <summary>A straight line from where the drag started to where it ends.</summary>
     Line,
 
+    /// <summary>A <see cref="Line"/> with an open head at the end the drag finished on (#323).</summary>
+    Arrow,
+
     /// <summary>The outline of the box the drag spans.</summary>
     Rectangle,
 
     /// <summary>The outline of the ellipse inscribed in the box the drag spans.</summary>
     Ellipse,
+
+    /// <summary>Words typed where the user clicked (#362).</summary>
+    Text,
+}
+
+/// <summary>How a 文字 mark is set: one style for the whole of it, never per character.</summary>
+/// <param name="Size">The em size in the overlay's own DIP.</param>
+public sealed record AnnotationTextStyle(
+    System.Windows.Media.FontFamily Family,
+    double Size,
+    bool Bold,
+    bool Italic,
+    bool Underline,
+    bool Strikethrough)
+{
+    /// <summary>The words laid out as they are drawn, with the top-left of the first line at the origin.</summary>
+    /// <param name="pixelsPerDip">Of whatever the text is being drawn into; it only moves glyphs onto whole pixels.</param>
+    public FormattedText Layout(string text, Color color, double pixelsPerDip)
+    {
+        var formatted = new FormattedText(
+            text,
+            System.Globalization.CultureInfo.CurrentUICulture,
+            System.Windows.FlowDirection.LeftToRight,
+            new Typeface(Family,
+                Italic ? FontStyles.Italic  : FontStyles.Normal,
+                Bold   ? FontWeights.Bold   : FontWeights.Normal,
+                FontStretches.Normal),
+            Size,
+            new SolidColorBrush(color),
+            pixelsPerDip);
+
+        var decorations = new TextDecorationCollection();
+        if (Underline)     decorations.Add(TextDecorations.Underline);
+        if (Strikethrough) decorations.Add(TextDecorations.Strikethrough);
+        if (decorations.Count > 0) formatted.SetTextDecorations(decorations);
+
+        return formatted;
+    }
 }
 
 /// <summary>
@@ -75,6 +116,16 @@ public sealed class AnnotationStroke
     /// </remarks>
     public required double Opacity { get; init; }
 
+    /// <summary>What a 文字 mark says, with lines split on '\n'. Null for every other tool.</summary>
+    /// <remarks>
+    /// A 文字 mark keeps one point, the top-left of its first line, and is laid out again from this
+    /// and <see cref="TextStyle"/> whenever it is drawn — the same way a shape keeps its two corners
+    /// rather than its outline.
+    /// </remarks>
+    public string? Text { get; init; }
+
+    public AnnotationTextStyle? TextStyle { get; init; }
+
     /// <summary>Whether this is one of the drag-out shapes rather than a freehand line.</summary>
     /// <remarks>
     /// A shape keeps only the two ends of the drag in <see cref="Points"/> and is drawn from them,
@@ -85,19 +136,104 @@ public sealed class AnnotationStroke
     public bool IsShape => IsShapeTool(Tool);
 
     public static bool IsShapeTool(AnnotationTool tool) =>
-        tool is AnnotationTool.Line or AnnotationTool.Rectangle or AnnotationTool.Ellipse;
+        tool is AnnotationTool.Line or AnnotationTool.Arrow or AnnotationTool.Rectangle or AnnotationTool.Ellipse;
 
     /// <summary>The outline a shape tool draws for a drag from <paramref name="start"/> to <paramref name="end"/>.</summary>
-    public static Geometry ShapeGeometry(AnnotationTool tool, Point start, Point end)
+    /// <param name="thickness">The nib, which only an arrow needs: its head is sized from it.</param>
+    /// <remarks>
+    /// For an arrow this is the shaft and the head together, which is what the bounds and the eraser
+    /// need; drawing one goes through <see cref="DrawShape"/>, because the head is stroked heavier
+    /// than the shaft.
+    /// </remarks>
+    public static Geometry ShapeGeometry(AnnotationTool tool, Point start, Point end, double thickness)
     {
         Geometry geometry = tool switch
         {
             AnnotationTool.Rectangle => new RectangleGeometry(new Rect(start, end)),
             AnnotationTool.Ellipse   => new EllipseGeometry(new Rect(start, end)),
+            AnnotationTool.Arrow     => new GeometryGroup { Children = [ArrowShaft(start, end), ArrowHead(start, end, thickness).Geometry] },
             _                        => new LineGeometry(start, end),
         };
         geometry.Freeze();
         return geometry;
+    }
+
+    /// <summary>Draws a shape tool's mark with <paramref name="pen"/>, the head of an arrow included.</summary>
+    public static void DrawShape(DrawingContext dc, Pen pen, AnnotationTool tool, Point start, Point end)
+    {
+        if (tool != AnnotationTool.Arrow)
+        {
+            dc.DrawGeometry(null, pen, ShapeGeometry(tool, start, end, pen.Thickness));
+            return;
+        }
+
+        dc.DrawGeometry(null, pen, ArrowShaft(start, end));
+
+        var (head, headThickness) = ArrowHead(start, end, pen.Thickness);
+        var headPen = pen.Clone();
+        headPen.Thickness = headThickness;
+        headPen.Freeze();
+        dc.DrawGeometry(null, headPen, head);
+    }
+
+    private static Geometry ArrowShaft(Point start, Point end)
+    {
+        var shaft = new LineGeometry(start, end);
+        shaft.Freeze();
+        return shaft;
+    }
+
+    /// <summary>
+    /// An arrow's open head, and how heavy a stroke it is drawn with (#323).
+    /// </summary>
+    /// <remarks>
+    /// <para>Open, the two wings stroked like the shaft, because everything else 標記 draws is a
+    /// stroke with round ends: the head then belongs with the line, the box and the ellipse beside
+    /// it, and the eraser, the undo history and the copy take it as they take a line.</para>
+    ///
+    /// <para>What makes it read as an arrow rather than a line with a splinter on it is weight, not
+    /// only length: on a thin line the wings are stroked heavier than the shaft and spread wide.
+    /// Longer alone was tried and still looked small. But a line that is already heavy needs no
+    /// extra, and gets top-heavy with it — so the extra weight is gone by the slider's default 6 px,
+    /// where head and shaft are one width, and the spread and the length ease off on up to 13 px.</para>
+    ///
+    /// <para>Never longer than most of the shaft, so a short flick is still an arrow and not a pair
+    /// of wings.</para>
+    /// </remarks>
+    internal static (Geometry Geometry, double Thickness) ArrowHead(Point start, Point end, double thickness)
+    {
+        var shaft = end - start;
+        double length = shaft.Length;
+
+        // 0 at 4 px and below, 1 at the slider's 13 px.
+        double heavy = Math.Clamp((thickness - 4) / 9, 0, 1);
+        double angle  = Lerp(38, 36, heavy) * Math.PI / 180;
+        double reach  = Math.Max(ArrowHeadMin, thickness * Lerp(4.4, 4.0, heavy));
+
+        // 1.6 times the shaft at the slider's 2 px, down to the shaft's own width at its default 6.
+        double weight = thickness * Lerp(1.6, 1, Math.Clamp((thickness - 2) / 4, 0, 1));
+
+        var geometry = new StreamGeometry();
+        if (length >= 1e-9)
+        {
+            var back = -shaft / length * Math.Min(reach, length * 0.6);
+            using var ctx = geometry.Open();
+            ctx.BeginFigure(end + Rotate(back, angle), isFilled: false, isClosed: false);
+            ctx.LineTo(end, isStroked: true, isSmoothJoin: true);
+            ctx.LineTo(end + Rotate(back, -angle), isStroked: true, isSmoothJoin: true);
+        }
+        geometry.Freeze();
+        return (geometry, weight);
+    }
+
+    private const double ArrowHeadMin = 15;
+
+    private static double Lerp(double from, double to, double t) => from + (to - from) * t;
+
+    private static Vector Rotate(Vector v, double angle)
+    {
+        double cos = Math.Cos(angle), sin = Math.Sin(angle);
+        return new Vector(v.X * cos - v.Y * sin, v.X * sin + v.Y * cos);
     }
 
     /// <summary>
@@ -112,7 +248,7 @@ public sealed class AnnotationStroke
     {
         double dx = end.X - start.X, dy = end.Y - start.Y;
 
-        if (tool == AnnotationTool.Line)
+        if (tool is AnnotationTool.Line or AnnotationTool.Arrow)
         {
             double length = Math.Sqrt(dx * dx + dy * dy);
             if (length < 1e-9) return end;
@@ -141,6 +277,8 @@ public sealed class AnnotationStroke
 
     private Rect MeasureBounds()
     {
+        if (TextBounds() is { } text) return text;
+
         {
             double minX = double.MaxValue, minY = double.MaxValue;
             double maxX = double.MinValue, maxY = double.MinValue;
@@ -155,8 +293,41 @@ public sealed class AnnotationStroke
             // Half a nib each way for the width, and one more DIP so the round caps and the mask's
             // own soft rim have somewhere to land.
             double pad = Thickness / 2 + 1;
+
+            // An arrow's head reaches out sideways past the box its two ends span, and is stroked
+            // heavier than the shaft.
+            if (Tool == AnnotationTool.Arrow && Points.Count == 2)
+            {
+                var (geometry, weight) = ArrowHead(Points[0], Points[1], Thickness);
+                var head = geometry.Bounds;
+                if (!head.IsEmpty)
+                {
+                    minX = Math.Min(minX, head.Left);  minY = Math.Min(minY, head.Top);
+                    maxX = Math.Max(maxX, head.Right); maxY = Math.Max(maxY, head.Bottom);
+                }
+                pad = weight / 2 + 1;
+            }
+
             return new Rect(minX - pad, minY - pad, maxX - minX + pad * 2, maxY - minY + pad * 2);
         }
+    }
+
+    /// <summary>The box a 文字 mark's lines take, or null for anything else.</summary>
+    /// <remarks>
+    /// Widened by a fraction of the em on every side, because the line box is not quite where the
+    /// ink is: an italic leans out past its advance on the right, and a glyph with a tail can reach
+    /// below the line it sits on. The bounds only have to be certainly big enough — see
+    /// <see cref="Bounds"/>.
+    /// </remarks>
+    private Rect? TextBounds()
+    {
+        if (Tool != AnnotationTool.Text || Text is null || TextStyle is null || Points.Count == 0) return null;
+
+        var formatted = TextStyle.Layout(Text, Color, 1);
+        double pad = TextStyle.Size * 0.3 + 1;
+        return new Rect(
+            Points[0].X - pad, Points[0].Y - pad,
+            formatted.WidthIncludingTrailingWhitespace + pad * 2, formatted.Height + pad * 2);
     }
 
     /// <summary>
@@ -218,9 +389,22 @@ public sealed class AnnotationStroke
         double reach = radius + Thickness / 2;
         double reachSq = reach * reach;
 
+        if (TextBounds() is { } text)
+        {
+            text.Inflate(radius, radius);
+            return text.Contains(point);
+        }
+
+        if (Tool == AnnotationTool.Arrow && Points.Count == 2)
+        {
+            var (head, weight) = ArrowHead(Points[0], Points[1], Thickness);
+            return ArrowShaft(Points[0], Points[1]).StrokeContains(new Pen(Brushes.Black, reach * 2), point)
+                || head.StrokeContains(new Pen(Brushes.Black, (radius + weight / 2) * 2), point);
+        }
+
         // A shape's two points are the corners of its box, not a path along it.
         if (IsShape && Points.Count == 2)
-            return ShapeGeometry(Tool, Points[0], Points[1])
+            return ShapeGeometry(Tool, Points[0], Points[1], Thickness)
                 .StrokeContains(new Pen(Brushes.Black, reach * 2), point);
 
         if (Points.Count == 1)

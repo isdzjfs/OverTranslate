@@ -3,9 +3,15 @@ using System.Text.Json.Serialization;
 namespace OverTranslate.Models;
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-// Stored by name. Google remains this fork's translateHtml/Google2 choice, and
-// Google2 remains RPC. GoogleChrome accepts settings written by upstream's Beta option.
-public enum TranslationProvider { Google, Google2, GoogleChrome, GoogleWeb, Bing, Microsoft, DeepL, OpenAI, Youdao }
+// Stored by name, so a new engine can go where it reads best without moving anyone's saved choice.
+// Google is 「Google 翻譯 (標準)」 — the Web endpoint backed by the RPC one, which write alike.
+// Google2 was 「Google 翻譯 (RPC)」 as a choice of its own; it stays so files that saved it still
+// read, and is read as Google (LanguageData.CurrentProvider). GoogleChrome is 「(Beta)」.
+public enum TranslationProvider { Google, Google2, GoogleChrome, Bing, Microsoft, DeepL, OpenAI, Youdao, TranSmart, Yandex, LocalAI }
+
+/// <summary>What the manga models run on: <see cref="AppSettings.MangaDevice"/>.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MangaModelDevice { Gpu, Cpu }
 
 public class AppSettings
 {
@@ -46,12 +52,19 @@ public class AppSettings
     public GamepadShortcutButton TranslationWindowHotkeyGamepadButton { get; set; } = GamepadShortcutButton.None;
 
     /// <summary>
-    /// Whether the translation-window shortcut is registered at all.
+    /// Whether the translation-window shortcut is set at all. False is what 設定 shows as 未設定.
     /// </summary>
     /// <remarks>
     /// There is no matching field for the capture shortcut, and deliberately not: that one is the
-    /// feature the application exists for, so its checkbox is ticked and disabled rather than backed
-    /// by a value. A stored flag that must always be true is a way to end up with it false.
+    /// feature the application exists for, so its row offers no way to clear it rather than a value
+    /// behind one. A stored flag that must always be true is a way to end up with it false.
+    ///
+    /// These flags used to be a switch beside each shortcut; #398 replaced the switch with clearing.
+    /// The combination stays stored when the flag goes false, but nothing offers it back: the only
+    /// way from 未設定 to a live shortcut is recording one, and recording is where a combination
+    /// another shortcut holds is refused. The switch put the old combination back without that
+    /// check, which is how two shortcuts used to end up on one key — so no "restore the last key"
+    /// or "restore default" may be added that skips it either.
     /// </remarks>
     public bool TranslationWindowHotkeyEnabled { get; set; } = true;
 
@@ -84,15 +97,22 @@ public class AppSettings
     public bool RealtimePauseHotkeyEnabled { get; set; } = true;
 
     /// <summary>
-    /// Summons 取詞翻譯's popup over whatever the user is reading. Ctrl+Alt+Q by default.
+    /// Summons 取詞翻譯's popup over whatever the user is reading. Ctrl+C+C by default (#321).
     /// </summary>
     /// <remarks>
     /// Flat, with every other shortcut: 設定 owns them as one set on one page, and a shortcut filed
     /// under the feature it starts would be the only one of the four the user could not find beside
     /// its siblings.
     ///
-    /// Q because the three combinations already taken are the letters of what they do (A, W, S) and
-    /// this one is the 取 of 取詞 — and because Ctrl+Alt+Q is claimed by nothing on a stock Windows.
+    /// Ctrl+C+C because selecting and copying is what someone about to look a word up is already
+    /// doing, and the first Ctrl+C is the copy the popup then reads — nothing is synthesised and the
+    /// clipboard is left as the user made it. It also claims no combination from anyone. The cost is
+    /// programs run as administrator, which a listened-for shortcut cannot hear while they are in
+    /// front; the settings row says so. Only new installations get it: every saved settings file
+    /// carries the lookup kind, so one that has Ctrl+Alt+Q keeps it.
+    ///
+    /// The keyboard fields keep Ctrl+Alt+Q, Q being the 取 of 取詞, as what a user who switches the
+    /// kind back to the keyboard would have had.
     /// </remarks>
     public uint QuickLookupHotkeyModifiers { get; set; } = 3;
 
@@ -100,8 +120,8 @@ public class AppSettings
     public uint QuickLookupHotkeyVirtualKey { get; set; } = 0x51;
 
     /// <inheritdoc cref="QuickLookupHotkeyModifiers"/>
-    public string QuickLookupHotkeyDisplay { get; set; } = "Ctrl+Alt+Q";
-    public ShortcutInputKind QuickLookupHotkeyInputKind { get; set; } = ShortcutInputKind.Keyboard;
+    public string QuickLookupHotkeyDisplay { get; set; } = "Ctrl+C+C";
+    public ShortcutInputKind QuickLookupHotkeyInputKind { get; set; } = ShortcutInputKind.CtrlCC;
     public GamepadShortcutButton QuickLookupHotkeyGamepadButton { get; set; } = GamepadShortcutButton.None;
 
     /// <inheritdoc cref="TranslationWindowHotkeyEnabled"/>
@@ -139,9 +159,77 @@ public class AppSettings
     /// <inheritdoc cref="TranslationWindowHotkeyEnabled"/>
     public bool QuickTranslateHotkeyEnabled { get; set; } = true;
 
+    /// <summary>
+    /// Switches a running realtime session's 原文對照 on and off (#398). Not set by default.
+    /// </summary>
+    /// <remarks>
+    /// Unset by default, unlike the shortcuts above: it is for the reader who flips between the
+    /// overlay and the original all the time, and the bar's button says 未設定快捷鍵 for them to
+    /// find. Nobody else is handed a combination they never asked for.
+    ///
+    /// Registered only while a session is up, not from startup — see
+    /// <c>MainWindow.SyncSessionHotkey</c>. Outside a session it would do nothing, and a
+    /// registered combination is taken from every other application for as long as it is held.
+    /// </remarks>
+    public uint RealtimeCompareHotkeyModifiers { get; set; }
+
+    /// <inheritdoc cref="RealtimeCompareHotkeyModifiers"/>
+    public uint RealtimeCompareHotkeyVirtualKey { get; set; }
+
+    /// <inheritdoc cref="RealtimeCompareHotkeyModifiers"/>
+    public string RealtimeCompareHotkeyDisplay { get; set; } = "";
+    public ShortcutInputKind RealtimeCompareHotkeyInputKind { get; set; } = ShortcutInputKind.Keyboard;
+    public GamepadShortcutButton RealtimeCompareHotkeyGamepadButton { get; set; } = GamepadShortcutButton.None;
+
+    /// <inheritdoc cref="TranslationWindowHotkeyEnabled"/>
+    public bool RealtimeCompareHotkeyEnabled { get; set; }
+
+    /// <summary>
+    /// Hides and shows a running realtime session's translations without stopping the session.
+    /// Not set by default.
+    /// </summary>
+    /// <remarks>
+    /// Unset and held only while a session is up, for the reasons given on
+    /// <see cref="RealtimeCompareHotkeyModifiers"/>; see <c>MainWindow.SyncSessionHotkey</c>.
+    /// </remarks>
+    public uint RealtimeHideHotkeyModifiers { get; set; }
+
+    /// <inheritdoc cref="RealtimeHideHotkeyModifiers"/>
+    public uint RealtimeHideHotkeyVirtualKey { get; set; }
+
+    /// <inheritdoc cref="RealtimeHideHotkeyModifiers"/>
+    public string RealtimeHideHotkeyDisplay { get; set; } = "";
+    public ShortcutInputKind RealtimeHideHotkeyInputKind { get; set; } = ShortcutInputKind.Keyboard;
+    public GamepadShortcutButton RealtimeHideHotkeyGamepadButton { get; set; } = GamepadShortcutButton.None;
+
+    /// <inheritdoc cref="TranslationWindowHotkeyEnabled"/>
+    public bool RealtimeHideHotkeyEnabled { get; set; }
+
     public string SourceLanguage { get; set; } = LanguageData.DefaultOcrSourceLanguage;
     public string TargetLanguage { get; set; } = "ZH-HANT";
     public TranslationProvider Provider { get; set; } = TranslationProvider.Microsoft;
+
+    /// <summary>
+    /// The services left out of the translation-service menus, by name. Empty: all offered.
+    /// </summary>
+    /// <remarks>
+    /// Names rather than <see cref="TranslationProvider"/> values, so one this build does not know
+    /// costs only itself instead of the whole list. Read through <see cref="ProviderVisibility"/>,
+    /// never directly: that is where unknown names, retired ones and a list that hides everything
+    /// are settled.
+    /// </remarks>
+    public List<string> HiddenProviders { get; set; } = [];
+
+    /// <summary>The service that reads aloud, unless <see cref="SpeechFollowsProvider"/> names another.</summary>
+    /// <remarks>Read through <see cref="SpeechProviders.Resolve"/>, which settles the two together.</remarks>
+    public SpeechProvider SpeechProvider { get; set; } = SpeechProvider.Google;
+
+    /// <summary>
+    /// Whether the translation service's own voice reads aloud, where it has one, rather than
+    /// <see cref="SpeechProvider"/>.
+    /// </summary>
+    public bool SpeechFollowsProvider { get; set; } = true;
+
     public string ApiKey { get; set; } = "";
     /// <summary>
     /// The OpenAI-compatible server to talk to, or empty for
@@ -180,10 +268,33 @@ public class AppSettings
     /// </remarks>
     public string GoogleChromeApiKey { get; set; } = "";
 
+    /// <summary>
+    /// The host 「騰訊翻譯」 last reached, of the two Tencent serves it under. Empty until a host other
+    /// than the first has answered.
+    /// </summary>
+    /// <remarks>
+    /// Kept so that a user the first host does not work for — outside mainland China, where its
+    /// server's certificate expired on 2026-10-11 — does not pay a failed handshake before the first
+    /// translation of every run. A host kept here that later stops working is moved on from like any
+    /// other; see <c>EngineHosts</c>.
+    /// </remarks>
+    public string TranSmartHost { get; set; } = "";
+
     public string Theme { get; set; } = "Dark";
+
+    /// <summary>
+    /// The version that last started with this file, written at every start that finds a different
+    /// one. Empty in a file from 2.9.0 or earlier, which never wrote it.
+    /// </summary>
+    /// <remarks>
+    /// Read once, before anything is saved, to decide whether to keep a copy of the file from before
+    /// an update that changes what it means — see <see cref="Services.SettingsBackup"/>.
+    /// </remarks>
+    public string LastRunVersion { get; set; } = "";
+
     /// <summary>
     /// The interface language — one of the codes in
-    /// <see cref="Services.LocalizationService.Options"/> ("zh-Hant", "zh-Hans", "en", "ja", "ko").
+    /// <see cref="Services.LocalizationService.Options"/>, such as "zh-Hant" or "en".
     /// Empty means "not chosen yet".
     /// </summary>
     /// <remarks>
@@ -212,6 +323,13 @@ public class AppSettings
     /// </remarks>
     public bool UseMangaModels { get; set; } = true;
 
+    /// <summary>
+    /// What the manga models run on. The GPU unless the user picks the CPU on the card; on a
+    /// machine whose graphics cannot run them, the CPU whatever this says — it is left as it is, so a
+    /// GPU that can run them later is used again.
+    /// </summary>
+    public MangaModelDevice MangaDevice { get; set; } = MangaModelDevice.Gpu;
+
     /// <summary>Empty means "use ScreenshotSaveService.DefaultDirectory" (圖片\OverTranslate).</summary>
     public string ScreenshotSavePath { get; set; } = "";
     /// <summary>Off by default: Debug records the recognised text, i.e. the user's screen contents.</summary>
@@ -227,6 +345,24 @@ public class AppSettings
     /// the update itself. See <see cref="Services.UpdateNotifier"/>.
     /// </remarks>
     public string SkippedUpdateVersion { get; set; } = "";
+
+    /// <summary>
+    /// Where the models and runtimes were moved to (模型存放位置); empty for the default,
+    /// <c>%LocalAppData%\OverTranslate-assets</c>.
+    /// </summary>
+    /// <remarks>
+    /// Read once, before anything loads a model — see <see cref="Services.AppDataPaths.AssetsRoot"/>.
+    /// The uninstall hook reads it, and <see cref="AssetsPendingDelete"/>, straight from the file:
+    /// see <see cref="Services.Assets.SavedAssetsLocation"/>. Written only through
+    /// <see cref="Services.SettingsService.UpdateAssetsLocation"/>.
+    /// </remarks>
+    public string AssetsLocation { get; set; } = "";
+
+    /// <summary>
+    /// The location the assets were just moved from, emptied at the start after the move; empty when
+    /// there is nothing left to empty.
+    /// </summary>
+    public string AssetsPendingDelete { get; set; } = "";
 
     /// <summary>What 截圖翻譯 keeps between capture sessions, grouped.</summary>
     /// <remarks>
@@ -258,4 +394,15 @@ public class AppSettings
     /// endpoint and the model above it stayed flat.SelectedProfileId
     /// </remarks>
     public OpenAiSettings OpenAi { get; set; } = new();
+
+    /// <summary>What 本機 AI 翻譯 keeps, apart from the OpenAI-compatible service's own.</summary>
+    public LocalAiSettings LocalAi { get; set; } = new();
+
+    /// <summary>The glossaries the two AI services translate names with — see <see cref="GlossarySettings"/>.</summary>
+    /// <remarks>
+    /// Only <see cref="GlossarySettings.ActiveId"/> is written to this file. The lists are the user's
+    /// own data rather than settings and live in <c>glossaries.json</c> beside it — see
+    /// <see cref="Services.GlossaryStore"/>.
+    /// </remarks>
+    public GlossarySettings Glossary { get; set; } = new();
 }

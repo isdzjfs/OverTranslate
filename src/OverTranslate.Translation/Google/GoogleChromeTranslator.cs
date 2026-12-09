@@ -6,7 +6,7 @@ using NLog;
 namespace OverTranslate.Translation.Google;
 
 /// <summary>
-/// 「Google 翻譯 (Google2)」: the endpoint behind Chrome's own "translate this page".
+/// 「Google 翻譯 (Beta)」: the endpoint behind Chrome's own "translate this page".
 /// </summary>
 /// <remarks>
 /// <para><c>translate-pa.googleapis.com/v1/translateHtml</c> is what translates a whole web page —
@@ -17,7 +17,8 @@ namespace OverTranslate.Translation.Google;
 ///
 /// <para>A different model from 「Google 翻譯 (標準)」, not a faster route to the same one: only 3 of
 /// 12 test sentences matched, and over 80 reviewed ones its translations were better in 40 and
-/// worse in 3. An unfamiliar name next to a familiar phrase can vanish — 「millsage*1st Single」 comes back
+/// worse in 3. It is offered as Beta rather than as the default for how it fails when it does:
+/// an unfamiliar name next to a familiar phrase can vanish — 「millsage*1st Single」 comes back
 /// 「首支單曲」 — or be read as a word, which reads as a finished translation and cannot be told
 /// from one on this side. See <c>.ai/translation-service-analysis/google-comparison.md</c>.</para>
 ///

@@ -15,7 +15,25 @@ namespace OverTranslate.Services;
 /// able to find their way back out, and "繁體中文" is legible from an English interface in a way
 /// that "Traditional Chinese" is not from a Chinese one.
 /// </remarks>
-public record UiLanguageOption(string Code, string Display);
+/// <param name="NameKey">
+/// Resource key for the language's name in the interface's current language, the same S.Lang.* key
+/// the translation pickers use. Only searched, never shown — see <see cref="SearchText"/>.
+/// </param>
+/// <param name="English">Its English name, also only searched.</param>
+public record UiLanguageOption(string Code, string Display, string NameKey, string English)
+    : OverTranslate.Models.ISearchableItem
+{
+    /// <summary>
+    /// The code, the name written in itself, its name in the current interface language and its
+    /// English name.
+    /// </summary>
+    /// <remarks>
+    /// The list shows each language only in itself, which is the one spelling a searcher is least
+    /// likely to type: someone in a Chinese interface looking for Japanese types 日文, not 日本語, and
+    /// an English one types "japanese".
+    /// </remarks>
+    public string SearchText => $"{Code} {Display} {LocalizationService.Get(NameKey)} {English}";
+}
 
 /// <summary>
 /// The UI language, swapped exactly the way <see cref="ThemeService"/> swaps colours.
@@ -38,36 +56,39 @@ public static class LocalizationService
     public const string English            = "en";
     public const string Japanese           = "ja";
     public const string Korean             = "ko";
-
-    /// <summary>The dictionary each language is served by, and the set of languages that exist.</summary>
-    /// <remarks>
-    /// One table rather than a field per language and a switch beside it: <see cref="Apply"/>,
-    /// <see cref="Options"/> and <see cref="IsSupported"/> all have to agree on which codes are real,
-    /// and a language added to one place but not another is exactly the kind of half-addition that
-    /// ships as an interface that silently stays in the previous language.
-    /// </remarks>
-    private static readonly Dictionary<string, Uri> Dictionaries = new(StringComparer.OrdinalIgnoreCase)
-    {
-        [TraditionalChinese] = new("Resources/Strings.zh-Hant.xaml", UriKind.Relative),
-        [SimplifiedChinese]  = new("Resources/Strings.zh-Hans.xaml", UriKind.Relative),
-        [English]            = new("Resources/Strings.en.xaml",      UriKind.Relative),
-        [Japanese]           = new("Resources/Strings.ja.xaml",      UriKind.Relative),
-        [Korean]             = new("Resources/Strings.ko.xaml",      UriKind.Relative),
-    };
+    public const string Russian            = "ru";
 
     /// <summary>The languages offered in settings, in the order they are listed.</summary>
     /// <remarks>
     /// The two Chinese entries sit together because a reader scanning for one of them is scanning
     /// for the script, and splitting them across the list makes the second look like it is missing.
+    ///
+    /// Adding a language is an entry here and its Resources/Strings.{code}.xaml. Everything that
+    /// varies by language — fonts, documentation, the OpenAI prompt — falls back to what English
+    /// gets, so a language needs its own entry there only when it should differ from English.
     /// </remarks>
     public static readonly List<UiLanguageOption> Options =
     [
-        new(TraditionalChinese, "繁體中文"),
-        new(SimplifiedChinese,  "简体中文"),
-        new(English,            "English"),
-        new(Japanese,           "日本語"),
-        new(Korean,             "한국어"),
+        new(TraditionalChinese, "繁體中文", "S.Lang.TraditionalChinese", "Traditional Chinese"),
+        new(SimplifiedChinese,  "简体中文", "S.Lang.SimplifiedChinese",  "Simplified Chinese"),
+        new(English,            "English",  "S.Lang.English",            "English"),
+        new(Japanese,           "日本語",   "S.Lang.Japanese",           "Japanese"),
+        new(Korean,             "한국어",   "S.Lang.Korean",             "Korean"),
+        new(Russian,            "Русский",  "S.Lang.Russian",            "Russian"),
     ];
+
+    /// <summary>The dictionary each language is served by, and the set of languages that exist.</summary>
+    /// <remarks>
+    /// Derived from <see cref="Options"/> rather than written out beside it: <see cref="Apply"/>,
+    /// <see cref="Options"/> and <see cref="IsSupported"/> all have to agree on which codes are real,
+    /// and a language added to one place but not another is exactly the kind of half-addition that
+    /// ships as an interface that silently stays in the previous language. Declared after
+    /// <see cref="Options"/> because static fields initialise in order.
+    /// </remarks>
+    private static readonly Dictionary<string, Uri> Dictionaries = Options.ToDictionary(
+        option => option.Code,
+        option => new Uri($"Resources/Strings.{option.Code}.xaml", UriKind.Relative),
+        StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Whether <paramref name="language"/> is one this app actually has strings for.</summary>
     public static bool IsSupported(string? language) =>
@@ -86,7 +107,7 @@ public static class LocalizationService
     ///
     /// English keeps the Traditional Chinese family it already had. Nothing in an English interface
     /// is Han to begin with; what reaches it is the text the user is translating, and that was
-    /// already being set this way.
+    /// already being set this way. A language with no entry is set the way English is.
     ///
     /// Japanese is Yu Gothic UI, which is what Windows sets its own interface in. It is the narrowed
     /// "UI" cut of Yu Gothic and looks tighter than the Chinese families beside it here — that is
@@ -139,7 +160,8 @@ public static class LocalizationService
     /// cannot read: Windows reports zh-TW, zh-HK and zh-MO for the Traditional-writing regions and
     /// zh-CN, zh-SG and plain zh for the rest, so the region list is the script list. A Chinese
     /// tag nobody thought of lands on Simplified, which is what the unlisted ones overwhelmingly
-    /// are. Japanese and Korean match on the language alone; everything else gets English.
+    /// are. Any other language this app has strings for matches on the language alone; everything
+    /// else gets English.
     ///
     /// CurrentUICulture, not InstalledUICulture: the latter is the language Windows was installed
     /// in and does not move when the user changes their display language afterwards, so someone
@@ -151,13 +173,12 @@ public static class LocalizationService
     {
         var culture = CultureInfo.CurrentUICulture;
 
-        return culture.TwoLetterISOLanguageName.ToLowerInvariant() switch
-        {
-            "zh" => IsTraditionalScript(culture) ? TraditionalChinese : SimplifiedChinese,
-            "ja" => Japanese,
-            "ko" => Korean,
-            _    => English,
-        };
+        var language = culture.TwoLetterISOLanguageName.ToLowerInvariant();
+
+        if (language == "zh")
+            return IsTraditionalScript(culture) ? TraditionalChinese : SimplifiedChinese;
+
+        return IsSupported(language) ? language : English;
     }
 
     /// <summary>
@@ -204,7 +225,7 @@ public static class LocalizationService
         // reason — a StaticResource would have been resolved once, at parse time, and would keep
         // whichever font the app started in.
         Application.Current.Resources["AppFont"] = new FontFamily(
-            Fonts.TryGetValue(language, out var font) ? font : Fonts[TraditionalChinese]);
+            Fonts.TryGetValue(language, out var font) ? font : Fonts[English]);
 
         LanguageChanged?.Invoke(null, EventArgs.Empty);
     }

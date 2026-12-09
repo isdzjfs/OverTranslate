@@ -1,12 +1,12 @@
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using NLog;
+using OverTranslate.Services.Ocr.Manga;
 using RapidOcrNet;
 using SkiaSharp;
 
@@ -57,6 +57,14 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     // (60/100) that the previous English engine relied on to drop non-text regions.
     private const double MinRecognitionConfidence = 0.6;
 
+    /// <summary>
+    /// Keeps readings under both recognition floors — the library's TextScore and
+    /// <see cref="MinRecognitionConfidence"/> — so OcrHarness can say what a floor threw away
+    /// rather than count it as never read. A measurement seam like
+    /// <see cref="DetectorThresholdOverride"/>; nothing in the application sets it.
+    /// </summary>
+    internal static bool KeepEveryReading { get; set; }
+
     // Automatic mode classifies each block independently, but the overlay should not render two
     // font scales in one frame or jump between them when a borderline OCR reading changes. A
     // shared midpoint keeps the effective glyph height independent from the chosen layout path.
@@ -90,7 +98,10 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     private readonly SemaphoreSlim _inferenceGate = new(InferenceSlots, InferenceSlots);
     private readonly System.Threading.Timer _idleReleaseTimer;
     private RapidOcrRuntime? _current;
-    private string? _currentModelKey;
+    // Written under _sync; volatile so the UI thread can ask what is loaded without waiting out a
+    // load that holds the lock.
+    private volatile string? _currentModelKey;
+    private volatile bool _loading;
     // Number of Detect calls currently running against _current. Inference runs OUTSIDE _sync
     // (it is slow and must not block other work or the timer), so the idle timer must never
     // dispose a runtime while this is > 0 — that would free the native ONNX sessions mid-
@@ -153,9 +164,36 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
             if (_disposed || _inUse > 0) return;
 
-            DisposeCurrentRuntime();
+            DisposeCurrentRuntime("asked");
         }
     }
+
+    /// <summary>Whether the model for the language is in memory; does not wait for a load under way.</summary>
+    internal bool IsLoaded(string sourceLanguage) => _currentModelKey == GetModelKeyForLanguage(sourceLanguage);
+
+    /// <summary>Whether a model is being loaded right now.</summary>
+    internal bool IsLoading => _loading;
+
+    /// <summary>
+    /// Loads the model for the language now, on a background thread, as a pass would: for a
+    /// realtime session, whose first frame may be a while coming. Ends as a pass ends, so a session
+    /// that ended meanwhile leaves it to the idle countdown. A failure is logged and left to the
+    /// first pass, which meets it again down the usual error path.
+    /// </summary>
+    internal Task PreloadAsync(string sourceLanguage) => Task.Run(() =>
+    {
+        try
+        {
+            AcquireRuntime(OcrLanguageRouter.Normalize(sourceLanguage));
+        }
+        catch (Exception ex)
+        {
+            Log.Warn(ex, "Loading the OCR model ahead of a realtime session failed");
+            return;
+        }
+
+        ReleaseRuntime();
+    });
 
     public Task<List<OcrTextBlock>> RecognizeAsync(
         Bitmap bitmap,
@@ -219,6 +257,40 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         }, cancellationToken);
     }
 
+    public IOcrSlot? TryTakeSlot() => _inferenceGate.Wait(0) ? new Slot(this) : null;
+
+    public async Task<IOcrSlot> TakeSlotAsync(CancellationToken cancellationToken)
+    {
+        await _inferenceGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        return new Slot(this);
+    }
+
+    /// <summary>One of <see cref="_inferenceGate"/>'s slots, given back once, when disposed.</summary>
+    private sealed class Slot(OnnxOcrEngine owner) : IOcrSlot
+    {
+        private int _released;
+
+        public Task<List<OcrTextBlock>> RecognizeAsync(
+            Bitmap bitmap, string sourceLanguage, int? maxDetectSize, CancellationToken cancellationToken,
+            bool verticalText)
+        {
+            if (!OcrLanguageRouter.IsSupported(sourceLanguage))
+                throw new NotSupportedException(OcrLanguageRouter.GetUnsupportedLanguageMessage(sourceLanguage));
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _released) != 0, this);
+
+            return Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return owner.RecognizeCore(bitmap, sourceLanguage, maxDetectSize, verticalText);
+            }, cancellationToken);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0) owner._inferenceGate.Release();
+        }
+    }
+
     private List<OcrTextBlock> RecognizeCore(
         Bitmap bitmap, string sourceLanguage, int? maxDetectSize = null, bool verticalText = false)
     {
@@ -227,9 +299,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         // Select the runtime and register an in-use reference atomically under _sync, so the
         // idle timer cannot dispose it between selection and Detect. The matching release
         // (which also re-arms the idle countdown) runs in the finally, under _sync.
-        var modelStarted = Stopwatch.GetTimestamp();
         var runtime = AcquireRuntime(normalizedLanguage);
-        var modelMs = (int)Stopwatch.GetElapsedTime(modelStarted).TotalMilliseconds;
         try
         {
             Log.Info(
@@ -256,12 +326,9 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             // RealtimeDetectorSize asks for, 7 of 48 dark Japanese page regions come back with the
             // glyphs they were dropping, and 313 subtitle, game, comic, panel and chat frames do
             // not move at all.
-            var detectStarted = Stopwatch.GetTimestamp();
             using var session = new DetectionSession(
                 this, runtime, bitmap, normalizedLanguage, maxDetectSize,
                 releasesRuntime: false, repairRows: !verticalText, verticalText: verticalText);
-            var detectMs = (int)Stopwatch.GetElapsedTime(detectStarted).TotalMilliseconds;
-            var readStarted = Stopwatch.GetTimestamp();
             var blocks = session
                 .Recognize(Enumerable.Range(0, session.Boxes.Count).ToArray(), out var recognised)
                 .ToList();
@@ -269,11 +336,6 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             if (verticalText)
                 blocks.AddRange(ReadTurnedFrame(
                     runtime, bitmap, normalizedLanguage, maxDetectSize, blocks));
-
-            if (CaptureTranslationDiagnostics.RequestId is long requestId)
-                Log.Info("Capture translation {RequestId} ocr-detail modelMs={ModelMs} detectMs={DetectMs} readMs={ReadMs} boxes={Boxes}",
-                    requestId, modelMs, detectMs,
-                    (int)Stopwatch.GetElapsedTime(readStarted).TotalMilliseconds, session.Boxes.Count);
 
             // Counts and lengths only — enough to tell "found nothing" from "found the wrong thing"
             // without the recognised text itself, which LogBlocks keeps at Debug.
@@ -307,8 +369,9 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     internal static string GetModelKeyForLanguage(string language) =>
         OcrLanguageRouter.Normalize(language) switch
         {
+            // Not in the installer: language packs, downloaded when first asked for. See OcrLanguagePack.
             "KO" => "korean",
-            "RU" => "cyrillic",
+            "RU" or "UK" => "cyrillic",
             // Everything else uses the general ("cjk") model — PP-OCRv6_small_rec, one model
             // covering 50 languages: Simplified and Traditional Chinese, English, Japanese, and 46
             // Latin-script ones. English UI captures very often contain embedded Chinese (chrome,
@@ -320,6 +383,13 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             //
             // Korean stays on its own model above because v6 carries no Hangul at all — measured
             // on its dictionary, 0 of 18,708 characters — so the one model cannot cover KO.
+            //
+            // FR, DE, ES, IT and PT are read here too rather than by a Latin language pack (#441).
+            // Its dictionary holds their letters (all but ¡ „ ‚ ẞ, which only drop an opening mark),
+            // and with the accents left unfolded it read them as well as latin_PP-OCRv5_rec_mobile:
+            // CER within 0.2 points either way on rendered text, and the same misread words on real
+            // Wikipedia pages. The pack recognised about a quarter faster, but this is the speed
+            // English is read at, and it costs no download and no model swap between EN and FR.
             _ => "cjk",
         };
 
@@ -345,7 +415,10 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         try
         {
             using var skBitmap = ConvertToSkBitmap(bitmap);
-            using var frame = CreateDetectorFrame(skBitmap, maxDetectSize);
+            // Smoothed as the full read is, so the hard block steps do not decide what the cheap look
+            // finds; at the captured scale, since this look is asked for at a size of its own.
+            using var smoothed = PixelArtSmoothing.ForDetection(skBitmap);
+            using var frame = CreateDetectorFrame(smoothed ?? skBitmap, maxDetectSize);
 
             return runtime.Engine.DetectBoxes(frame.Bitmap, frame.Options)
                 .Select(box => (frame.ToSourceBounds(box.BoxPoints), box.Score))
@@ -432,15 +505,21 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     /// Off measures the repair against its own absence and is for OcrHarness only; every shipped
     /// caller leaves it on.
     /// </param>
+    /// <param name="keepProbability">
+    /// Keeps the detector's probability map on a horizontal session too, for OcrHarness to ask what
+    /// the model thought of ink no box covers. The boxes are the library's either way.
+    /// </param>
     internal DetectionSession BeginDetection(
-        Bitmap bitmap, string sourceLanguage, int? maxDetectSize = null, bool repairRows = true)
+        Bitmap bitmap, string sourceLanguage, int? maxDetectSize = null, bool repairRows = true,
+        bool keepProbability = false)
     {
         var normalizedLanguage = OcrLanguageRouter.Normalize(sourceLanguage);
         var runtime = AcquireRuntime(normalizedLanguage);
         try
         {
             return new DetectionSession(
-                this, runtime, bitmap, normalizedLanguage, maxDetectSize, repairRows: repairRows);
+                this, runtime, bitmap, normalizedLanguage, maxDetectSize, repairRows: repairRows,
+                keepProbability: keepProbability);
         }
         catch
         {
@@ -465,13 +544,44 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     }
 
     /// <summary>
+    /// The detector's quadrilaterals as the column pipeline finds them on a page of vertical
+    /// writing — columns merged on the artwork taken apart on the probability map — and nothing read.
+    /// </summary>
+    /// <remarks>
+    /// For <see cref="Manga.MangaLineGeometry"/>, which asks which way the lines of a block run. The
+    /// vertical detection rather than <see cref="DetectQuads"/>: measured over the 1753 manga blocks
+    /// of the vertical and comic corpora, each cut out and detected on its own, the plain detection
+    /// joined short columns standing side by side into one box across and turned 16 blocks of
+    /// columns into rows, this one 7 — and 0 on the mosaic that class builds.
+    /// </remarks>
+    internal IReadOnlyList<SKPointI[]> DetectLineQuads(Bitmap bitmap, string sourceLanguage)
+    {
+        var normalizedLanguage = OcrLanguageRouter.Normalize(sourceLanguage);
+        var runtime = AcquireRuntime(normalizedLanguage);
+        DetectionSession session;
+        try
+        {
+            session = new DetectionSession(
+                this, runtime, bitmap, normalizedLanguage, maxDetectSize: null,
+                repairRows: false, verticalText: true);
+        }
+        catch
+        {
+            ReleaseRuntime();
+            throw;
+        }
+
+        using (session)
+            return session.Quads();
+    }
+
+    /// <summary>
     /// One detection, kept alive so its boxes can be recognised a subset at a time.
     /// </summary>
     internal sealed class DetectionSession : IDisposable
     {
         private readonly OnnxOcrEngine _owner;
         private readonly RapidOcr _engine;
-        private readonly RapidOcrRuntime _runtime;
         private readonly string _language;
         private readonly SKBitmap _skBitmap;
         private readonly DetectorFrame _frame;
@@ -483,6 +593,8 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         // False when the caller acquired the runtime itself and releases it in its own finally.
         private readonly bool _releasesRuntime;
         private readonly bool _verticalText;
+        // The boxes HorizontalLineEnds grew, and the detector's own box each one replaced.
+        private Dictionary<RapidOcrNet.TextBox, HorizontalLineEnds.Growth>? _grown;
 
         internal DetectionSession(
             OnnxOcrEngine owner,
@@ -493,16 +605,21 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             bool releasesRuntime = true,
             bool repairRows = true,
             bool verticalText = false,
-            bool splitOnProbability = true)
+            bool splitOnProbability = true,
+            bool keepProbability = false)
         {
             _owner = owner;
             _verticalText = verticalText;
             _releasesRuntime = releasesRuntime;
             _engine = runtime.Engine;
-            _runtime = runtime;
             _language = normalizedLanguage;
             _skBitmap = ConvertToSkBitmap(bitmap);
-            _frame = CreateDetectorFrame(_skBitmap, maxDetectSize);
+            // Pixel art is read from a smooth redraw at a fixed number of pixels per block, detected
+            // and recognised alike; see PixelArtSmoothing.ReadingBlock.
+            using var pixelArt = verticalText ? null : PixelArtSmoothing.ForReading(_skBitmap);
+            _frame = pixelArt is null
+                ? CreateDetectorFrame(_skBitmap, maxDetectSize)
+                : CreatePixelArtFrame(pixelArt);
             _options = _frame.Options;
 
             _detectorInput = PrepareDetectorInputMethod.Invoke(null, new object[] { _frame.Bitmap, _options })!;
@@ -516,8 +633,14 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             DetectorProbability? probability = null;
             _detectorSpaceBoxes = (_verticalText && splitOnProbability
                 ? DetectKeepingProbability(detector, _detectorBitmap, scale, _options, out probability)
-                : detector.GetTextBoxes(
-                    _detectorBitmap, scale, _options.BoxScoreThresh, _options.BoxThresh, _options.UnClipRatio)) ?? [];
+                : keepProbability && !_verticalText
+                    // Diagnostics only (OcrHarness): the same post-processing, no column carving.
+                    // MEASURED to give the library's boxes exactly: all 1229 corpus readings of the
+                    // edge-punctuation regression came back byte-identical with the map kept.
+                    ? DetectKeepingProbability(
+                        detector, _detectorBitmap, scale, _options, out probability, carveColumns: false)
+                    : Detect(detector, _detectorBitmap, scale, _options)) ?? [];
+            Probability = keepProbability ? probability : null;
 
             if (_verticalText)
                 _detectorSpaceBoxes = VerticalColumnDetection.Split(_detectorBitmap, _detectorSpaceBoxes, probability);
@@ -550,6 +673,39 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                     _detectorSpaceBoxes = repaired;
                     mapped = ToSourceSpace(repaired);
                 }
+
+                Dictionary<RapidOcrNet.TextBox, HorizontalLineEnds.Growth>? grown = null;
+                // After the repair, so a row it rejoined is walked as the one line it now is. Only
+                // where a line in Chinese, Japanese or Korean can be on the page — the only lines a
+                // grown reading is ever kept for (see HorizontalLineEnds.Accepts). MEASURED on the
+                // English video-subtitle stage: walking there grew boxes whose second reading was
+                // always thrown away, and cost 20ms at the 95th percentile of every read for nothing.
+                var extended = !OcrLanguageRouter.UsesCjkOnnx(normalizedLanguage) &&
+                    !OcrLanguageRouter.UsesAutomaticLayout(normalizedLanguage)
+                    ? _detectorSpaceBoxes
+                    : HorizontalLineEnds.Apply(
+                        _skBitmap,
+                        mapped.Select(box => box.Bounds).ToList(),
+                        _detectorSpaceBoxes,
+                        _frame.RatioX,
+                        _frame.RatioY,
+                        _options.Padding,
+                        out grown,
+                        Probability is null ? null : SourceProbability);
+
+                if (grown is not null)
+                {
+                    _grown = grown;
+                    _detectorSpaceBoxes = extended;
+                    mapped = ToSourceSpace(extended);
+                }
+
+                // On the boxes as they will be read, and for the same lines: a ―― is set in
+                // Chinese and Japanese. See HorizontalInnerDashes.
+                if (!_verticalText && HorizontalInnerDashes.Enabled &&
+                    (OcrLanguageRouter.UsesCjkOnnx(normalizedLanguage) ||
+                     OcrLanguageRouter.UsesAutomaticLayout(normalizedLanguage)))
+                    _innerDashes = FindInnerDashes(mapped);
             }
 
             Boxes = mapped;
@@ -566,8 +722,69 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                     .ToList();
         }
 
+        // Each box with a ―― inside it, and the two halves to read it in, one pair per dash.
+        private Dictionary<RapidOcrNet.TextBox, (RapidOcrNet.TextBox Before, RapidOcrNet.TextBox After)[]>? _innerDashes;
+
+        private Dictionary<RapidOcrNet.TextBox, (RapidOcrNet.TextBox Before, RapidOcrNet.TextBox After)[]>? FindInnerDashes(
+            IReadOnlyList<(System.Windows.Rect Bounds, float Score)> mapped)
+        {
+            Dictionary<RapidOcrNet.TextBox, (RapidOcrNet.TextBox, RapidOcrNet.TextBox)[]>? found = null;
+            for (var i = 0; i < _detectorSpaceBoxes.Count; i++)
+            {
+                var box = _detectorSpaceBoxes[i];
+                var p = box.BoxPoints;
+                // Upright, corners in the library's order, as HorizontalLineEnds walks them.
+                if (p.Length != 4 || p[0].X >= p[1].X || p[3].X >= p[2].X || p[0].Y >= p[3].Y || p[1].Y >= p[2].Y)
+                    continue;
+                var b = mapped[i].Bounds;
+                var dashes = HorizontalInnerDashes.Find(_skBitmap, new SKRectI(
+                    (int)Math.Floor(b.Left), (int)Math.Floor(b.Top), (int)Math.Ceiling(b.Right), (int)Math.Ceiling(b.Bottom)));
+                if (dashes.Count == 0) continue;
+
+                // Into the detector's space as HorizontalLineEnds.Apply does: the frame's scale, then
+                // the library's padding. Each half stops at the dash and takes none of it.
+                found ??= new(ReferenceEqualityComparer.Instance);
+                found[box] =
+                [
+                    .. dashes.Select(d => (
+                        HorizontalInnerDashes.Cut(box, (int)Math.Floor(d.Left * _frame.RatioX + _options.Padding), keepLeft: true),
+                        HorizontalInnerDashes.Cut(box, (int)Math.Ceiling(d.Right * _frame.RatioX + _options.Padding), keepLeft: false))),
+                ];
+            }
+            return found;
+        }
+
         /// <summary>Every box the detector found, in the handed-in bitmap's own coordinates.</summary>
         internal IReadOnlyList<(System.Windows.Rect Bounds, float Score)> Boxes { get; }
+
+        /// <summary>The probability map, when the session was asked to keep it (OcrHarness only).</summary>
+        private DetectorProbability? Probability { get; }
+
+        // The map over a rectangle of the handed-in bitmap: its highest and its mean value.
+        private (float Max, float Mean) SourceProbability(SKRectI source)
+        {
+            var padding = _options.Padding;
+            var left = (int)Math.Floor(source.Left * _frame.RatioX + padding);
+            var top = (int)Math.Floor(source.Top * _frame.RatioY + padding);
+            var right = (int)Math.Ceiling(source.Right * _frame.RatioX + padding);
+            var bottom = (int)Math.Ceiling(source.Bottom * _frame.RatioY + padding);
+            return (Probability!.Max(left, top, right, bottom), Probability.Mean(left, top, right, bottom));
+        }
+
+        /// <summary>
+        /// The highest probability the detector gave anywhere in a rectangle of the handed-in
+        /// bitmap, or null when the map was not kept. Diagnostics only.
+        /// </summary>
+        internal float? MaxProbability(System.Windows.Rect source)
+        {
+            if (Probability is null || source.IsEmpty) return null;
+            var padding = _options.Padding;
+            return Probability.Max(
+                (int)Math.Floor(source.Left * _frame.RatioX + padding),
+                (int)Math.Floor(source.Top * _frame.RatioY + padding),
+                (int)Math.Ceiling(source.Right * _frame.RatioX + padding),
+                (int)Math.Ceiling(source.Bottom * _frame.RatioY + padding));
+        }
 
         /// <summary>
         /// Every box the detector found as the quadrilateral it drew, corner after corner, in the
@@ -612,6 +829,30 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                         VerticalColumnEnds.Extend(_detectorBitmap, box)))
                     .ToList()
                 : chosen;
+            // A line HorizontalLineEnds grew is read twice in the same batch, grown and as the
+            // detector drew it, and the grown reading is only kept when it adds nothing but the
+            // line's own ends to the other — see HorizontalLineEnds.Accepts.
+            var originals = new List<(int Chosen, HorizontalLineEnds.Growth Growth)>();
+            if (_grown is not null)
+            {
+                for (var i = 0; i < chosen.Count; i++)
+                    if (_grown.TryGetValue(chosen[i], out var growth))
+                        originals.Add((i, growth));
+                if (originals.Count > 0)
+                    cropBoxes = [.. cropBoxes, .. originals.Select(o => o.Growth.Original)];
+            }
+            // A line with a ―― inside it is read in halves as well, in the same batch: where its
+            // halves start among the readings, and how many dashes it has. See HorizontalInnerDashes.
+            var halves = new Dictionary<int, (int At, int Count)>();
+            if (_innerDashes is not null)
+            {
+                for (var i = 0; i < chosen.Count; i++)
+                {
+                    if (!_innerDashes.TryGetValue(chosen[i], out var cuts)) continue;
+                    halves[i] = (cropBoxes.Count, cuts.Length);
+                    cropBoxes = [.. cropBoxes, .. cuts.SelectMany(c => new[] { c.Before, c.After })];
+                }
+            }
             var partImages = (SKBitmap[])GetPartImagesMethod.Invoke(
                 null, new object[] { _detectorBitmap, cropBoxes })!;
             try
@@ -620,44 +861,118 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 // library's own 180° rotation is gated on it.
                 var recognizer = (TextRecognizer)TextRecognizerField.GetValue(_engine)!;
                 var lines = recognizer.GetTextLines(partImages);
-                if (OcrLanguageRouter.UsesAutomaticLayout(_language))
-                {
-                    // Reuse the detector's crops. Only recognition is repeated, and confident CJK
-                    // lines keep their original reading without loading or invoking another model.
-                    var candidates = Enumerable.Range(0, lines.Length)
-                        .Where(index => AutomaticOcrRecognition.NeedsCyrillicReading(lines[index])).ToArray();
-                    if (candidates.Length > 0)
-                    {
-                        var cyrillic = _runtime.RecognizeCyrillic(candidates.Select(index => partImages[index]).ToArray());
-                        for (var i = 0; i < candidates.Length; i++)
-                        {
-                            var index = candidates[i];
-                            lines[index] = AutomaticOcrRecognition.Choose(lines[index], cyrillic[i]);
-                        }
-                    }
-                }
+                // Every reading a line can end up with (its own, or the detector's box when a grown
+                // one is not kept) read again with room above and below; merged in below, once the
+                // line's reading is chosen, so the comparisons that choose it see the readings as they
+                // came. Not the halves of a dashed line: they only decide where a ―― goes.
+                var rereads = !_verticalText && SmallKanaReread.AppliesTo(_language)
+                    ? SmallKanaReread.Reread(recognizer, partImages, lines, chosen.Count + originals.Count)
+                    : null;
 
                 var textBlocks = new List<TextBlock>(chosen.Count);
                 for (var i = 0; i < chosen.Count; i++)
                 {
+                    var line = lines[i];
+                    var at = i;
+                    var box = chosen[i];
+                    var scores = line.CharScores;
+                    string[]? dashChars = null;
+                    var second = originals.FindIndex(o => o.Chosen == i);
+                    if (second >= 0)
+                    {
+                        var growth = originals[second].Growth;
+                        var original = lines[chosen.Count + second];
+                        // Growing a box adds the ends of a line that was read; it does not decide
+                        // whether there is a line. A box whose own reading fell under the floor stays
+                        // under it.
+                        var keep = original.CharScores is { Length: > 0 } own && own.Average() >= _options.TextScore &&
+                            HorizontalLineEnds.Accepts(
+                                string.Concat(original.Chars ?? []), string.Concat(line.Chars ?? []), growth);
+                        var judged = keep
+                            ? HorizontalLineEnds.JudgeOnTheWords(line.Chars, scores, growth.Left, growth.Right)
+                            : scores;
+                        // Nor may it sink a short line the detector's box read with conviction under
+                        // the realtime floor for short readings: the grown crop now and then reads the
+                        // words themselves less surely. MEASURED on the stage's ……誰？: 誰？ was kept
+                        // on 75 of 77 framings before, and the grown reading lost the whole line on 18
+                        // of them even with the symbols scored as the words.
+                        keep = keep && !HorizontalLineEnds.SinksAShortLine(line.Chars, judged, original.Chars, original.CharScores);
+                        HorizontalLineEnds.Trace?.Invoke(
+                            $"verdict keep={keep} original=\"{string.Concat(original.Chars ?? [])}\" grown=\"{string.Concat(line.Chars ?? [])}\"");
+                        if (keep)
+                        {
+                            scores = judged;
+                            // A ―― the recogniser read nothing of, put back by its shape — see
+                            // HorizontalLineEnds.IsDash.
+                            if (HorizontalLineEnds.WithDashes(line.Chars, scores, growth) is { } dashed)
+                            {
+                                dashChars = dashed.Chars;
+                                scores = dashed.Scores;
+                            }
+
+                            // A grown box has to buy a reading: a side that read nothing more goes
+                            // back to where the detector had it. See HorizontalLineEnds.ReadMore.
+                            var more = HorizontalLineEnds.ReadMore(
+                                string.Concat(original.Chars ?? []), string.Concat(dashChars ?? line.Chars ?? []));
+                            // Except the rest of a glyph the box cut through, when it is strokes: the
+                            // reading had that glyph already, from the half the box held.
+                            var left = growth.Left && (more.Left || growth.LeftCut && growth.LeftStrokes);
+                            var right = growth.Right && (more.Right || growth.RightCut && growth.RightStrokes);
+                            // Neither side read more: the reading stands (it says what the
+                            // detector's box said), the box goes back to the detector's.
+                            if (left != growth.Left || right != growth.Right)
+                                box = left || right ? HorizontalLineEnds.Keep(box, growth, left, right) : growth.Original;
+                        }
+
+                        if (!keep)
+                        {
+                            line = original;
+                            at = chosen.Count + second;
+                            box = growth.Original;
+                            scores = line.CharScores;
+                            dashChars = null;
+                        }
+                    }
+
                     // The library's own floor, applied here for the same reason it applies it: what
                     // reaches ConvertBlocks on the shipped path has already been through it.
-                    var scores = lines[i].CharScores;
-                    if (scores is not { Length: > 0 } || scores.Average() < _options.TextScore)
+                    if (scores is not { Length: > 0 } || (!KeepEveryReading && scores.Average() < _options.TextScore))
                         continue;
 
-                    var points = (SKPointI[])chosen[i].BoxPoints.Clone();
+                    // The small kana the reading with room saw. Not on a line HorizontalLineEnds put a
+                    // ―― on: the two readings no longer line up character for character.
+                    if (dashChars is null && rereads?[at] is { } reread &&
+                        SmallKanaReread.Merge(line.Chars, scores, reread.Chars, reread.CharScores) is { } small)
+                    {
+                        line = new TextLine { Chars = small.Chars, CharScores = small.Scores };
+                        scores = small.Scores;
+                    }
+
+                    if (halves.TryGetValue(i, out var cut))
+                    {
+                        var read = Enumerable.Range(0, cut.Count)
+                            .Select(k => (string.Concat(lines[cut.At + 2 * k].Chars ?? []),
+                                string.Concat(lines[cut.At + 2 * k + 1].Chars ?? [])))
+                            .ToList();
+                        if (HorizontalInnerDashes.WithDashes(dashChars ?? line.Chars, scores, read) is { } dashed)
+                        {
+                            dashChars = dashed.Chars;
+                            scores = dashed.Scores;
+                        }
+                    }
+
+                    var points = (SKPointI[])box.BoxPoints.Clone();
                     MapToOriginalMethod.Invoke(_detectorInput, new object[] { points });
                     _frame.MapToSource(points);
 
                     textBlocks.Add(new TextBlock
                     {
                         BoxPoints = points,
-                        BoxScore = chosen[i].Score,
+                        BoxScore = box.Score,
                         // Required by the type and ignored downstream: ConvertBlocks builds the text
                         // from Chars, the same as it does for the shipped path.
-                        Text = string.Concat(lines[i].Chars ?? Array.Empty<string>()),
-                        Chars = lines[i].Chars,
+                        Text = string.Concat(dashChars ?? line.Chars ?? Array.Empty<string>()),
+                        Chars = dashChars ?? line.Chars,
                         CharScores = scores,
                     });
                 }
@@ -758,47 +1073,26 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     /// </remarks>
     private static IReadOnlyList<RapidOcrNet.TextBox>? DetectKeepingProbability(
         TextDetector detector, SKBitmap bitmap, ScaleParam scale, RapidOcrOptions options,
-        out DetectorProbability? probability)
+        out DetectorProbability? probability, bool carveColumns = true)
     {
         probability = null;
         try
         {
-            Microsoft.ML.OnnxRuntime.Tensors.Tensor<float> input;
-            using (var resized = bitmap.Resize(
-                new SKSizeI(scale.DstWidth, scale.DstHeight), (SKSamplingOptions)NetworkSamplingField.GetValue(null)!))
-            {
-                input = (Microsoft.ML.OnnxRuntime.Tensors.Tensor<float>)SubtractMeanNormalizeMethod.Invoke(null, new object[]
-                {
-                    resized,
-                    DetectorMeanField.GetValue(detector)!,
-                    DetectorNormField.GetValue(detector)!,
-                })!;
-            }
-
-            var session = (Microsoft.ML.OnnxRuntime.InferenceSession)DetectorSessionField.GetValue(detector)!;
-            var inputs = new[]
-            {
-                Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor(
-                    (string)DetectorInputNameField.GetValue(detector)!, input),
-            };
-            using var results = session.Run(inputs);
+            using var input = DetectorInput(detector, bitmap, scale);
+            using var results = RunDetector(detector, input);
             var output = results.First();
             var dense = output.AsTensor<float>() as Microsoft.ML.OnnxRuntime.Tensors.DenseTensor<float>;
             var map = dense is not null ? dense.Buffer.ToArray() : output.AsEnumerable<float>().ToArray();
             // Columns first: a row the model lit across the heads of columns is given back to them
             // before the library frames anything, and the library frames the map as rewritten.
-            if (dense is not null && ColumnsFirst.Carve(map, scale.DstWidth, scale.DstHeight, options.BoxThresh))
+            if (carveColumns && dense is not null && ColumnsFirst.Carve(map, scale.DstWidth, scale.DstHeight, options.BoxThresh))
                 map.CopyTo(dense.Buffer.Span);
             probability = new DetectorProbability(
                 map,
                 scale.DstWidth, scale.DstHeight,
                 scale.ScaleWidth, scale.ScaleHeight,
                 options.BoxThresh, options.BoxScoreThresh, options.UnClipRatio);
-            return (IReadOnlyList<RapidOcrNet.TextBox>)DetectorPostProcessMethod.Invoke(detector, new object[]
-            {
-                output, scale.DstHeight, scale.DstWidth, scale,
-                options.BoxScoreThresh, options.BoxThresh, options.UnClipRatio,
-            })!;
+            return PostProcess(detector, output, scale, options);
         }
         catch (Exception ex)
         {
@@ -808,13 +1102,69 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         }
     }
 
+    /// <summary>
+    /// <see cref="TextDetector.GetTextBoxes"/> with its input normalised into reused memory — see
+    /// <see cref="DetectorInputTensor"/>; every other step is the library's own.
+    /// </summary>
+    /// <remarks>
+    /// Failure is answered as the library answers it: a picture it cannot normalise throws, and a
+    /// run or post-processing that fails gives no boxes.
+    /// </remarks>
+    private static IReadOnlyList<RapidOcrNet.TextBox>? Detect(
+        TextDetector detector, SKBitmap bitmap, ScaleParam scale, RapidOcrOptions options)
+    {
+        using var input = DetectorInput(detector, bitmap, scale);
+        try
+        {
+            using var results = RunDetector(detector, input);
+            return PostProcess(detector, results[0], scale, options);
+        }
+        catch (Exception ex)
+        {
+            Log.Debug(ex, "ONNX OCR detection failed");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The library's own post-processing of the detector's map into boxes, run on
+    /// <see cref="DetectorPostProcessThread"/> so its working array is found again rather than allocated.
+    /// </summary>
+    private static IReadOnlyList<RapidOcrNet.TextBox> PostProcess(
+        TextDetector detector, Microsoft.ML.OnnxRuntime.DisposableNamedOnnxValue output, ScaleParam scale,
+        RapidOcrOptions options) =>
+        DetectorPostProcessThread.Run(() => (IReadOnlyList<RapidOcrNet.TextBox>)DetectorPostProcessMethod.Invoke(
+            detector, new object[]
+            {
+                output, scale.DstHeight, scale.DstWidth, scale,
+                options.BoxScoreThresh, options.BoxThresh, options.UnClipRatio,
+            })!);
+
+    /// <summary>The picture resized to the detector's input and normalised as the library does.</summary>
+    private static DetectorInputTensor DetectorInput(TextDetector detector, SKBitmap bitmap, ScaleParam scale)
+    {
+        using var resized = bitmap.Resize(
+            new SKSizeI(scale.DstWidth, scale.DstHeight), (SKSamplingOptions)NetworkSamplingField.GetValue(null)!);
+        return DetectorInputTensor.From(
+            resized, (float[])DetectorMeanField.GetValue(detector)!, (float[])DetectorNormField.GetValue(detector)!);
+    }
+
+    /// <summary>The detector model run on <paramref name="input"/>, which has to last only this call.</summary>
+    private static Microsoft.ML.OnnxRuntime.IDisposableReadOnlyCollection<Microsoft.ML.OnnxRuntime.DisposableNamedOnnxValue>
+        RunDetector(TextDetector detector, DetectorInputTensor input)
+    {
+        var session = (Microsoft.ML.OnnxRuntime.InferenceSession)DetectorSessionField.GetValue(detector)!;
+        var inputs = new[]
+        {
+            Microsoft.ML.OnnxRuntime.NamedOnnxValue.CreateFromTensor(
+                (string)DetectorInputNameField.GetValue(detector)!, input.Tensor),
+        };
+        return session.Run(inputs);
+    }
+
     private static readonly FieldInfo NetworkSamplingField =
         typeof(RapidOcr).Assembly.GetType("RapidOcrNet.OcrUtils")!
             .GetField("NetworkSampling", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!;
-
-    private static readonly MethodInfo SubtractMeanNormalizeMethod =
-        typeof(RapidOcr).Assembly.GetType("RapidOcrNet.OcrUtils")!
-            .GetMethod("SubtractMeanNormalize", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!;
 
     private static readonly FieldInfo DetectorSessionField =
         typeof(TextDetector).GetField("_dbNet", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -844,6 +1194,9 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
     private static readonly FieldInfo TextDetectorField =
         typeof(RapidOcr).GetField("_textDetector", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+    private static readonly FieldInfo TextClassifierField =
+        typeof(RapidOcr).GetField("_textClassifier", BindingFlags.NonPublic | BindingFlags.Instance)!;
 
     private static readonly Type DetectorInputType =
         typeof(RapidOcr).Assembly.GetType("RapidOcrNet.RapidOcr+DetectorInput")!;
@@ -895,11 +1248,25 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
             // Release the previous model's sessions/arenas before loading the next one.
             // Clear the fields first so a failed load doesn't leave a disposed runtime cached.
-            _current?.Dispose();
-            _current = null;
-            _currentModelKey = null;
+            DisposeCurrentRuntime("another model asked for");
 
-            var runtime = CreateRuntime(modelKey);
+            RapidOcrRuntime runtime;
+            var loadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            _loading = true;
+            try
+            {
+                runtime = CreateRuntime(modelKey);
+            }
+            finally
+            {
+                _loading = false;
+            }
+
+            Log.Info("OCR model {Model} loaded in {Ms}ms; private bytes {PrivateMB}MB",
+                modelKey,
+                (int)System.Diagnostics.Stopwatch.GetElapsedTime(loadStarted).TotalMilliseconds,
+                PrivateMegabytes());
+
             _current = runtime;
             _currentModelKey = modelKey;
             _inUse++;
@@ -940,15 +1307,16 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             if (_disposed || _keepWarm || _inUse > 0)
                 return;
 
-            DisposeCurrentRuntime();
+            DisposeCurrentRuntime("idle");
         }
     }
 
     // Callers hold _sync and have already established that nothing is running against the runtime.
-    private void DisposeCurrentRuntime()
+    private void DisposeCurrentRuntime(string reason)
     {
         if (_current is null) return;
 
+        var modelKey = _currentModelKey;
         try
         {
             _current.Dispose();
@@ -962,6 +1330,17 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             _current = null;
             _currentModelKey = null;
         }
+
+        // With the process's private bytes after the release, so a report of memory that stays high
+        // can be read against what the model gave back and when.
+        Log.Info("OCR model {Model} released ({Reason}); private bytes {PrivateMB}MB",
+            modelKey, reason, PrivateMegabytes());
+    }
+
+    private static long PrivateMegabytes()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        return process.PrivateMemorySize64 / (1024 * 1024);
     }
 
     /// <summary>
@@ -1056,8 +1435,14 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
         var detPath = Path.Combine(sharedPath, "det.onnx");
         var clsPath = Path.Combine(sharedPath, "cls.onnx");
-        var recPath = Path.Combine(modelPath, "rec.onnx");
-        var dictPath = Path.Combine(modelPath, "dict.txt");
+        // A pack reads from its download. Until there is one it can still read from a copy beside the
+        // app, which only the tests and the OCR harness have: they carry the Korean model that way so
+        // they need no network, and the app's own build leaves it out (see OverTranslate.csproj).
+        var pack = OcrLanguagePacks.ForModelKey(modelName);
+        var fromPack = pack is not null
+            && (pack.Store.State == MangaModelState.Ready || !File.Exists(Path.Combine(modelPath, "rec.onnx")));
+        var recPath = fromPack ? pack!.PathOf("recognizer") : Path.Combine(modelPath, "rec.onnx");
+        var dictPath = fromPack ? pack!.PathOf("dictionary") : Path.Combine(modelPath, "dict.txt");
 
         EnsureModelFile(detPath);
         EnsureModelFile(clsPath);
@@ -1076,24 +1461,45 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
         var engine = new RapidOcr();
 
-        // The model-set overload rather than the four-path one, because it is the only one that
-        // carries the detector's normalisation — and the shipped detector is no longer from the
-        // same family as the library's default. Verified equivalent before the swap: loaded this
-        // way with the old detector and the ImageNet statistics, a sweep of two frames across all
+        // The three models one at a time, which is all InitModels does, so that the detector can be
+        // given options of its own (see CreateDetectorSessionOptions). The detector still gets its
+        // normalisation, which only the model-set overload used to carry — the shipped detector is
+        // not from the same family as the library's default. Verified equivalent before that swap:
+        // loaded with the old detector and the ImageNet statistics, a sweep of two frames across all
         // fifteen sizes reproduced the four-path result line for line.
-        engine.InitModels(
-            new RapidOcrModelSet
-            {
-                DetModelPath = detector.Path,
-                ClsModelPath = clsPath,
-                RecModelPath = recPath,
-                KeysPath = dictPath,
-                DetMean = detector.Mean,
-                DetStd = detector.Std,
-            },
-            ThreadCount);
+        using (var detectorOptions = CreateDetectorSessionOptions())
+            ((TextDetector)TextDetectorField.GetValue(engine)!).InitModel(
+                detector.Path, detector.Mean, detector.Std, detectorOptions);
+        using (var options = RapidOcr.GetDefaultSessionOptions(ThreadCount))
+        {
+            ((TextClassifier)TextClassifierField.GetValue(engine)!).InitModel(clsPath, options);
+            ((TextRecognizer)TextRecognizerField.GetValue(engine)!).InitModel(recPath, dictPath, options);
+        }
 
         return new RapidOcrRuntime(modelName, engine);
+    }
+
+    /// <summary>
+    /// The library's own defaults for the detector, less the CPU memory arena.
+    /// </summary>
+    /// <remarks>
+    /// The arena keeps every buffer a pass asked for and hands it to the next pass instead of back
+    /// to the system, so it settles at what the largest image read so far needed and stays there for
+    /// as long as the model is loaded: through the minute before the idle release, and for the whole
+    /// of a realtime session. The detector is the model that sees the whole image, and a screenshot
+    /// is read at close to its native size, so its arena is where nearly all of it went (#437): four
+    /// 1600×1200 pages left about 500 MB there, on top of the models themselves.
+    ///
+    /// Only the detector. It runs once per pass, so asking the system for its buffers each time is
+    /// lost in the pass — the same pages and subtitle regions read no slower, measured side by side.
+    /// The classifier and recogniser run once per line, many times a pass, and without their arenas
+    /// those same reads were 7% slower, for some 150 MB more back.
+    /// </remarks>
+    internal static Microsoft.ML.OnnxRuntime.SessionOptions CreateDetectorSessionOptions()
+    {
+        var options = RapidOcr.GetDefaultSessionOptions(ThreadCount);
+        options.EnableCpuMemArena = false;
+        return options;
     }
 
     // Default ImgResize (1024) downscales wide UI screenshots and destroys small-text detail,
@@ -1283,9 +1689,12 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     internal static List<OcrTextBlock> ApplyBlockFilters(
         List<OcrTextBlock> converted, string normalizedLanguage, bool useCjkRenderMetrics, bool usesAutomaticLayout)
     {
-        // Every language, because an accented letter is a misread whichever script surrounds
-        // it, and it costs the whole line its translation rather than just one character.
-        converted = FoldBlockDiacritics(converted);
+        // Every language that does not write accented letters, because there an accented letter is
+        // a misread whichever script surrounds it, and it costs the whole line its translation
+        // rather than just one character. French, German, Spanish, Italian and Portuguese write
+        // them, and folding é to e there is the very damage this exists to prevent (#441).
+        if (!OcrLanguageRouter.KeepsLatinDiacritics(normalizedLanguage))
+            converted = FoldBlockDiacritics(converted);
 
         // Every language, and that is the change that let this run at all. It used to be a Latin-
         // pages-only rule, which made the recognised text depend on the source language picked;
@@ -1315,7 +1724,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 continue;
 
             var confidence = block.CharScores is { Length: > 0 } scores ? scores.Average() : 1f;
-            if (confidence < MinRecognitionConfidence)
+            if (!KeepEveryReading && confidence < MinRecognitionConfidence)
                 continue;
 
             // Kept blocks carry their score into the log as well as the rejected ones. Reading the
@@ -1450,8 +1859,9 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     // Folds accented Latin letters onto their plain form: "șong" -> "song".
     //
     // PP-OCRv6 carries ~200 diacritical characters so one model can serve 46 Latin-script
-    // languages. None of the languages this application reads (EN, ZH, ZH-HANT, JA, KO) use them,
-    // so when one appears in a reading it is a misread of the plain letter — and it does more
+    // languages. Of the languages this application reads, only FR, DE, ES, IT and PT use them, and
+    // those are not folded (see ApplyBlockFilters); under every other one, when one appears in a
+    // reading it is a misread of the plain letter — and it does more
     // damage than a wrong letter usually would, because the result is a word no translator knows.
     // Measured: "That kind of șong" (U+0219, Romanian s-with-comma) came back at 0.93 confidence,
     // far too sure to be caught by any score floor, and the line was translated as nonsense while
@@ -1938,7 +2348,8 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         /// <summary>Rewrites detector-space points into the caller's coordinates, in place.</summary>
         internal void MapToSource(SKPointI[] points)
         {
-            if (RatioX >= 1.0 && RatioY >= 1.0)
+            // Above 1 as well as below: pixel art is detected enlarged — see CreatePixelArtFrame.
+            if (RatioX == 1.0 && RatioY == 1.0)
                 return;
 
             for (var i = 0; i < points.Length; i++)
@@ -1968,6 +2379,30 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             return new System.Windows.Rect(
                 xs.Min(), ys.Min(), xs.Max() - xs.Min(), ys.Max() - ys.Min());
         }
+    }
+
+    /// <summary>
+    /// The detector's input for pixel art: the redraw at a fixed number of pixels per block, on
+    /// the screenshot flow's size, whatever size the caller asked for.
+    /// </summary>
+    /// <remarks>
+    /// The caller's size is a guess at the scale the text is drawn at, made from the region's
+    /// shape — a fraction of the longest side, or the region as it is when it is small. On pixel
+    /// art that question is answered by the grid, and answering it again would undo the answer:
+    /// a 2x window under <see cref="Realtime.RealtimeDetectorSize.DownscaleMinSide"/> is read at
+    /// its own size, which would shrink the redraw straight back to 2 pixels a block. So every
+    /// size reads the same redraw, and a realtime fallback size, asked after a pass that found
+    /// nothing, gets the same answer again. The ratios are the redraw's scale and then any
+    /// downscale to that size, so boxes map back to the caller's bitmap as on any other picture.
+    /// </remarks>
+    internal static DetectorFrame CreatePixelArtFrame(PixelArtSmoothing.Reading pixelArt)
+    {
+        var frame = CreateDetectorFrame(pixelArt.Bitmap, maxDetectSize: null);
+        return frame with
+        {
+            RatioX = frame.RatioX * pixelArt.ScaleX,
+            RatioY = frame.RatioY * pixelArt.ScaleY,
+        };
     }
 
     /// <summary>
@@ -2131,38 +2566,6 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
     internal sealed record RapidOcrRuntime(string ModelName, RapidOcr Engine) : IDisposable
     {
-        private readonly object _cyrillicSync = new();
-        private TextRecognizer? _cyrillic;
-
-        internal TextLine[] RecognizeCyrillic(SKBitmap[] crops)
-        {
-            // The same lifetime as the primary runtime, including its idle release and in-use
-            // protection. Serialise the secondary recognizer across concurrent capture sessions.
-            lock (_cyrillicSync)
-            {
-                if (_cyrillic is null)
-                {
-                    var path = Path.Combine(ModelRoot, "cyrillic");
-                    var model = Path.Combine(path, "rec.onnx");
-                    var dictionary = Path.Combine(path, "dict.txt");
-                    EnsureModelFile(model);
-                    EnsureModelFile(dictionary);
-                    var recognizer = new TextRecognizer();
-                    recognizer.InitModel(model, dictionary, ThreadCount);
-                    _cyrillic = recognizer;
-                }
-                return _cyrillic.GetTextLines(crops);
-            }
-        }
-
-        public void Dispose()
-        {
-            lock (_cyrillicSync)
-            {
-                _cyrillic?.Dispose();
-                _cyrillic = null;
-                Engine.Dispose();
-            }
-        }
+        public void Dispose() => Engine.Dispose();
     }
 }

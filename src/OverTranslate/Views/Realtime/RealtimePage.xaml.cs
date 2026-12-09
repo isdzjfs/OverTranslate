@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
+using OverTranslate.Controls;
 using OverTranslate.Models;
 using OverTranslate.Services;
 using OverTranslate.Services.Realtime;
@@ -83,7 +84,14 @@ public sealed record WindowItem(IntPtr Hwnd, string Display, string Detail, stri
 /// forget in the two cases that change the question — the block count moving, and this window
 /// closing.</para>
 ///
-/// Anything added later belongs to one of these three groups; if it is not obvious which, it is a
+/// <para><b>Kept in the settings file, per target</b> — the framing the user explicitly kept with
+/// the floating bar's 儲存框選, listed by 翻譯區域預設 on this page. It is the blocks above for a user
+/// who said so: the same minutes of dragging, kept across launches instead of until this window
+/// closes. Stored with the screen and window it was drawn on rather than offered everywhere, because
+/// those rectangles mean nothing on another monitor or over another application's window — see
+/// <see cref="Models.RealtimeFramingPreset"/>.</para>
+///
+/// Anything added later belongs to one of these four groups; if it is not obvious which, it is a
 /// preference only when the user would be annoyed to set it twice, and a parameter only when
 /// offering it back could be wrong rather than merely stale.
 /// </remarks>
@@ -102,11 +110,6 @@ public partial class RealtimePage : UserControl
     /// here.
     /// </summary>
     private const TranslationProvider DefaultProvider = TranslationProvider.Microsoft;
-
-    private const int MinBlocks = RealtimeSettings.MinBlockCount;
-    private const int MaxBlocks = RealtimeSettings.MaxBlockCount;
-
-    private int _blockCount = MinBlocks;
 
     private bool _windowsLoaded;
 
@@ -142,6 +145,7 @@ public partial class RealtimePage : UserControl
         // Attached after the initial value is set, so initialisation does not fire the handler
         ProviderBox.SelectionChanged += ProviderBox_SelectionChanged;
         TgtLangBox.SelectionChanged += TgtLangBox_SelectionChanged;
+        _sourcePicker = new global::OverTranslate.Controls.OcrSourcePicker(SrcLangBox, () => LanguageData.DefaultRealtimeSourceLanguage);
         SrcLangBox.SelectionChanged += SrcLangBox_SelectionChanged;
 
         // The slider's own drag events, which it forwards from its thumb rather than surfacing as
@@ -157,11 +161,21 @@ public partial class RealtimePage : UserControl
                 PersistScrimOpacity();
             }));
 
+        // 文字大小's − ＋ box: each size it applies is written there and then — stepped, entered, or
+        // the one a hold ends on — the same as the realtime bar's panel. The preview follows every
+        // step of a hold. The colour buttons do the same through ColourPopup.
+        FixedFontSizeStepper.Minimum = RealtimeSettings.MinFixedFontSize;
+        FixedFontSizeStepper.Maximum = RealtimeSettings.MaxFixedFontSize;
+        FixedFontSizeStepper.ValueChanging += (_, size) => PreviewText.FontSize = size;
+        FixedFontSizeStepper.ValueCommitted += (_, size) => Persist(s => s.Realtime.FixedFontSize = size);
+
         // Set before the handlers go on, for the reason the boxes above give: restoring a stored
         // value must not read as the user reaching for the switch and write it straight back.
         ShowAppearanceModes(SettingsService.Instance.Current.Realtime);
         TextColorAutoRadio.Checked += TextColorMode_Changed;
         TextColorFixedRadio.Checked += TextColorMode_Changed;
+        FontSizeAutoRadio.Checked += FontSizeMode_Changed;
+        FontSizeFixedRadio.Checked += FontSizeMode_Changed;
         ScrimColorAutoRadio.Checked += ScrimColorMode_Changed;
         ScrimColorFixedRadio.Checked += ScrimColorMode_Changed;
         BorderToggle.Checked += BorderToggle_Toggled;
@@ -170,13 +184,17 @@ public partial class RealtimePage : UserControl
         BorderFixedRadio.Checked += BorderMode_Changed;
 
         SyncScrimOpacity();
+        SyncFixedFontSize();
         RenderColours();
         RenderPauseHint();
 
         RealtimeSessionController.Instance.StateChanged += OnSessionStateChanged;
+        RealtimeSessionController.Instance.LanguagesChanged += OnSessionLanguagesChanged;
+        RealtimeSessionController.Instance.ProviderChanged += OnSessionProviderChanged;
+        RealtimeSessionController.Instance.AppearanceChanged += OnSessionAppearanceChanged;
 
         // The direction is set on the edit layer, which says so through MangaModelOptions.
-        MangaModelOptions.Changed += (_, _) => RenderMangaHint();
+        MangaModelOptions.Changed += OnMangaModelOptionsChanged;
         RenderMangaHint();
 
         // Not just the stepper: the start button has to begin unavailable too, because 原文語言
@@ -213,10 +231,6 @@ public partial class RealtimePage : UserControl
             ProviderBox.SelectedValue = DefaultProvider;
         if (ProviderBox.SelectedValue == null) ProviderBox.SelectedIndex = 0;
         RenderProviderHint();
-
-        // Clamped rather than trusted: this is a settings-file value and the stepper's range is the
-        // one that has to hold. RenderBlockCount runs later, from Reload.
-        _blockCount = Math.Clamp(settings.Realtime.BlockCount, MinBlocks, MaxBlocks);
 
         // Before the restore below, which needs to know whether the saved mode is one this machine
         // can still honour.
@@ -288,13 +302,16 @@ public partial class RealtimePage : UserControl
         var target   = TgtLangBox.SelectedValue;
         var provider = ProviderBox.SelectedValue;
 
-        LocalizationService.BindLocalizedItems(
-            SrcLangBox,
-            LanguageData.OcrSourceLanguages
-                .Where(language => !LanguageData.IsAutomaticSource(language.Code))
-                .ToList());
+        // The same list the running capsule's translation panel offers — see RealtimeTranslationPanelItems.
+        LocalizationService.BindLocalizedItems(SrcLangBox, RealtimeTranslationPanelItems.SourceLanguages.ToList());
         LocalizationService.BindLocalizedItems(TgtLangBox,  LanguageData.TargetLanguages);
-        LocalizationService.BindLocalizedItems(ProviderBox, LanguageData.Providers);
+        // Also where a change to which services are offered lands, on the way back from the settings
+        // page. A running session has this box locked, and keeps its own choice in the list anyway.
+        var settings = SettingsService.Instance.Current;
+        OverTranslate.Controls.ProviderPicker.Bind(
+            ProviderBox,
+            ProviderVisibility.MenuItems(
+                settings, provider as TranslationProvider? ?? settings.Realtime.Provider));
 
         SrcLangBox.SelectedValue  = source;
         TgtLangBox.SelectedValue  = target;
@@ -310,8 +327,12 @@ public partial class RealtimePage : UserControl
         ApplyCaptureMode();
         if (_windowsLoaded) LoadWindows();
         SyncScrimOpacity();
+        SyncFixedFontSize();
         RenderColours();
         RenderPauseHint();
+        ProfilesCard.Reload();
+        FramingCard.Reload();
+        SyncFramingTarget();
         RenderState();
     }
 
@@ -331,16 +352,31 @@ public partial class RealtimePage : UserControl
 
     /// <summary>Detaches from the controller when the shell window is destroyed.</summary>
     /// <remarks>
-    /// The kept block layout goes with the window, which is the whole of its scope: it exists so
-    /// that ending a session to change something on this page does not cost the user their blocks,
-    /// and closing the window is the end of that errand. A session already running is left alone —
-    /// it owns its own blocks, and closing this window has never been a request to stop it.
+    /// The kept block layout stays. It used to go with the window, on the reasoning that it exists
+    /// so ending a session to change something here does not cost the user their blocks, and closing
+    /// the window ended that errand. The shortcut undid the premise (#324): a session can be started
+    /// with this window closed, and that is exactly who the layout is kept for now. A session already
+    /// running is left alone as before — it owns its own blocks, and closing this window has never
+    /// been a request to stop it.
     /// </remarks>
     public void Teardown()
     {
         RealtimeSessionController.Instance.StateChanged -= OnSessionStateChanged;
-        RealtimeSessionController.Instance.ForgetBlocks();
+        RealtimeSessionController.Instance.LanguagesChanged -= OnSessionLanguagesChanged;
+        RealtimeSessionController.Instance.ProviderChanged -= OnSessionProviderChanged;
+        RealtimeSessionController.Instance.AppearanceChanged -= OnSessionAppearanceChanged;
+        // A static event: left attached, it would keep this page and the closed window around it alive.
+        MangaModelOptions.Changed -= OnMangaModelOptionsChanged;
+        ProfilesCard.Teardown();
+        FramingCard.Teardown();
     }
+
+    /// <summary>
+    /// Says why the 即時翻譯 shortcut did not start a session, on the line the button's own refusals
+    /// use — see <see cref="RealtimeQuickStart"/>.
+    /// </summary>
+    public void ShowShortcutRefusal(string key) =>
+        SetStatus(LocalizationService.Get(key), isError: true);
 
     private void ProviderBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -354,8 +390,12 @@ public partial class RealtimePage : UserControl
     /// — see <see cref="BindPickers"/>. Without that guard, changing the interface language would
     /// blank this preference on its way past.
     /// </remarks>
+    private readonly global::OverTranslate.Controls.OcrSourcePicker _sourcePicker;
+
     private void SrcLangBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (_sourcePicker.Intercept(e)) return;
+
         if (SrcLangBox.SelectedValue is string sourceLanguage)
             SaveTranslationPreference(settings =>
                 settings.Realtime.SourceLanguage = LanguageData.GetValidOcrSourceCode(sourceLanguage));
@@ -366,6 +406,8 @@ public partial class RealtimePage : UserControl
 
     // Japanese only, whatever direction the blocks turn out to be; see MangaModelHints.ForRealtimePage.
     private void RenderMangaHint() => MangaHint.Show(vertical: true, SrcLangBox.SelectedValue as string);
+
+    private void OnMangaModelOptionsChanged(object? sender, EventArgs e) => RenderMangaHint();
 
     private void TgtLangBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -434,10 +476,13 @@ public partial class RealtimePage : UserControl
         WindowPickerPanel.Visibility = window ? Visibility.Visible : Visibility.Collapsed;
         ScreenPanel.Visibility = window ? Visibility.Collapsed : Visibility.Visible;
 
-        if (!window || _windowsLoaded) return;
+        if (window && !_windowsLoaded)
+        {
+            _windowsLoaded = true;
+            LoadWindows();
+        }
 
-        _windowsLoaded = true;
-        LoadWindows();
+        SyncFramingTarget();
     }
 
     private void RefreshWindowsBtn_Click(object sender, RoutedEventArgs e) => LoadWindows();
@@ -486,6 +531,7 @@ public partial class RealtimePage : UserControl
         _restoringSource = false;
 
         RenderWindowChoice(items.Count);
+        SyncFramingTarget();
     }
 
     private void WindowBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -502,6 +548,7 @@ public partial class RealtimePage : UserControl
         }
 
         RenderWindowChoice((WindowBox.ItemsSource as IReadOnlyList<WindowItem>)?.Count ?? 0);
+        SyncFramingTarget();
     }
 
     /// <summary>
@@ -577,15 +624,7 @@ public partial class RealtimePage : UserControl
     }
 
     /// <summary>The same wording the screen picker uses, so the two name a monitor identically.</summary>
-    private static string ScreenLabel(Screen screen)
-    {
-        var screens = Screen.AllScreens;
-        var index = Array.FindIndex(screens, candidate => candidate.DeviceName == screen.DeviceName);
-
-        return LocalizationService.Format(
-            screen.Primary ? "S.Realtime.ScreenItemPrimary" : "S.Realtime.ScreenItem",
-            index + 1, screen.Bounds.Width, screen.Bounds.Height);
-    }
+    private static string ScreenLabel(Screen screen) => RealtimeFramingDisplay.ScreenLabel(screen);
 
     private void LoadScreens()
     {
@@ -627,9 +666,48 @@ public partial class RealtimePage : UserControl
     /// </remarks>
     private void ScreenBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        SyncFramingTarget();
         if (_restoringSource || ScreenBox.SelectedValue is not string deviceName) return;
 
         SaveTranslationPreference(settings => settings.Realtime.CaptureScreenDeviceName = deviceName);
+    }
+
+    /// <summary>
+    /// Tells the 翻譯區域預設 card which screen or window 步驟 1／2 has chosen, so its upper half lists
+    /// that target's presets — described as a session started now would describe it.
+    /// </summary>
+    /// <remarks>
+    /// A window is read afresh: its size and executable decide which presets are its, and both can
+    /// have changed since the list was built. Null while 視窗擷取 has no window, or it has gone.
+    /// </remarks>
+    private void SyncFramingTarget()
+    {
+        // Fires during InitializeComponent, before the card exists.
+        if (FramingCard is null || WindowPickerPanel is null) return;
+
+        FramingCard.SetTarget(FramingTarget());
+    }
+
+    private RealtimeFramingStore.Target? FramingTarget()
+    {
+        if (!WindowMode)
+        {
+            return ScreenBox.SelectedItem is ScreenItem screen
+                ? new RealtimeFramingStore.Target(RealtimeCaptureMode.Screen, screen.Bounds, screen.DeviceName)
+                : null;
+        }
+
+        if (WindowBox.SelectedItem is not WindowItem item || ScreenOf(item.Hwnd) is not { } on) return null;
+
+        var described = CaptureWindowList.Of(item.Hwnd);
+        return new RealtimeFramingStore.Target(
+            RealtimeCaptureMode.Window,
+            on.Bounds,
+            on.DeviceName,
+            described?.ProcessName ?? item.ProcessName,
+            described?.Title ?? item.Display,
+            CaptureWindowList.CaptureBounds(item.Hwnd),
+            CaptureWindowList.ExecutablePathOf(item.Hwnd));
     }
 
     private string? CurrentScreenDeviceName(IReadOnlyList<ScreenItem> items)
@@ -722,24 +800,14 @@ public partial class RealtimePage : UserControl
             framingBounds = screen.Bounds;
         }
 
-        var settings = SettingsService.Instance.Current;
-        var request = new RealtimeStartRequest(
+        var request = RealtimeQuickStart.Build(
+            SettingsService.Instance.Current,
             framingBounds,
-            _blockCount,
             LanguageData.GetValidOcrSourceCode(sourceLanguage),
             LanguageData.GetValidTargetCode(TgtLangBox.SelectedValue as string),
             ProviderBox.SelectedValue as TranslationProvider? ?? DefaultProvider,
-            settings.Realtime.TextColor,
-            settings.Realtime.ScrimColor,
-            settings.Realtime.ScrimOpacity,
-            settings.Realtime.NaturalBackgroundEnabled,
-            settings.Realtime.SampleSourceTextColor,
             WindowMode ? RealtimeCaptureMode.Window : RealtimeCaptureMode.Screen,
-            sourceWindow,
-            settings.Realtime.BorderEnabled,
-            settings.Realtime.BorderColorMode == RealtimeBorderColorMode.Fixed
-                ? settings.Realtime.BorderColor
-                : null);
+            sourceWindow);
 
         // The shell is handed over to be hidden: it is almost certainly sitting on the screen the
         // user is about to frame blocks on, and it comes back when the session ends.
@@ -749,49 +817,46 @@ public partial class RealtimePage : UserControl
     // ── 顯示外觀 ───────────────────────────────────────────────────────────────
 
     private void TextColorBtn_Click(object sender, RoutedEventArgs e) =>
-        PickColour(
-            SettingsService.Instance.Current.Realtime.TextColor,
-            picked => Persist(s => s.Realtime.TextColor = picked));
+        ColourPopup.Toggle(TextColorBtn,
+            RealtimeSubtitleColors.Text(SettingsService.Instance.Current.Realtime.TextColor),
+            colour => Persist(s => s.Realtime.TextColor = RealtimeSubtitleColors.Format(colour)));
 
+    // Opened on the colour alone: the band's weight is the slider's, not the picker's.
     private void ScrimColorBtn_Click(object sender, RoutedEventArgs e) =>
-        PickColour(
-            SettingsService.Instance.Current.Realtime.ScrimColor,
-            picked => Persist(s => s.Realtime.ScrimColor = picked));
+        ColourPopup.Toggle(ScrimColorBtn,
+            RealtimeSubtitleColors.Scrim(SettingsService.Instance.Current.Realtime.ScrimColor, RealtimeSubtitleColors.MaxScrimOpacity),
+            colour => Persist(s => s.Realtime.ScrimColor = RealtimeSubtitleColors.Format(colour)));
 
     /// <summary>
     /// Everything on the card, back to what it ships as: both colours and the mode each is in, the
-    /// weight of the band, and the border with its own two values.
+    /// weight of the band, the border with its own two values, and the text size with its own.
     /// </summary>
     /// <remarks>
     /// One button for the card rather than one per group. There were three before, each sitting
     /// inside a group and undoing only that group, which left the reader to work out how much a
     /// reset covered from where the button happened to be — and it split 底色 from 底色不透明度 across
-    /// two of them, although nobody wants one put back without the other.
-    ///
-    /// The defaults are read off a fresh <see cref="RealtimeSettings"/> rather than written out
-    /// again here, so that a default changed in one place does not leave this button restoring the
-    /// old one.
+    /// two of them, although nobody wants one put back without the other. What it covers is
+    /// <see cref="RealtimeSettings.ResetAppearance"/>, shared with the realtime bar's panel.
     /// </remarks>
     private void ResetAppearanceBtn_Click(object sender, RoutedEventArgs e)
     {
-        var defaults = new RealtimeSettings();
-        Persist(s =>
-        {
-            var realtime = s.Realtime;
-            realtime.SampleSourceTextColor = defaults.SampleSourceTextColor;
-            realtime.TextColor = defaults.TextColor;
-            realtime.NaturalBackgroundEnabled = defaults.NaturalBackgroundEnabled;
-            realtime.ScrimColor = defaults.ScrimColor;
-            realtime.ScrimOpacity = defaults.ScrimOpacity;
-            realtime.BorderEnabled = defaults.BorderEnabled;
-            realtime.BorderColorMode = defaults.BorderColorMode;
-            realtime.BorderColor = defaults.BorderColor;
-        });
+        Persist(s => s.Realtime.ResetAppearance());
+        ShowStoredAppearance();
+    }
 
-        // The trays and the slider are the controls here that hold their own value rather than
-        // reading it back from the settings on every render, so they have to be told.
+    /// <summary>
+    /// Puts the stored 顯示外觀 back on every control — after a reset, and after the realtime bar's
+    /// panel changed it while this page was hidden behind a session (#355).
+    /// </summary>
+    /// <remarks>
+    /// The trays and the sliders are the controls here that hold their own value rather than reading
+    /// it back from the settings on every render, so they have to be told.
+    /// </remarks>
+    private void ShowStoredAppearance()
+    {
         ShowAppearanceModes(SettingsService.Instance.Current.Realtime);
         SyncScrimOpacity();
+        SyncFixedFontSize();
         RenderColours();
     }
 
@@ -808,6 +873,9 @@ public partial class RealtimePage : UserControl
     {
         _syncingAppearance = true;
         (stored.SampleSourceTextColor ? TextColorAutoRadio : TextColorFixedRadio).IsChecked = true;
+        (stored.FontSizeMode == RealtimeFontSizeMode.Fixed
+            ? FontSizeFixedRadio
+            : FontSizeAutoRadio).IsChecked = true;
         (stored.NaturalBackgroundEnabled ? ScrimColorAutoRadio : ScrimColorFixedRadio).IsChecked = true;
         (stored.BorderColorMode == RealtimeBorderColorMode.Fixed
             ? BorderFixedRadio
@@ -829,6 +897,16 @@ public partial class RealtimePage : UserControl
         MoveTextColorModeThumb(animate: true);
         if (_syncingAppearance) return;
         Persist(s => s.Realtime.SampleSourceTextColor = TextColorAutoRadio.IsChecked == true);
+    }
+
+    /// <inheritdoc cref="TextColorMode_Changed"/>
+    private void FontSizeMode_Changed(object sender, RoutedEventArgs e)
+    {
+        MoveFontSizeModeThumb(animate: true);
+        if (_syncingAppearance) return;
+        Persist(s => s.Realtime.FontSizeMode = FontSizeFixedRadio.IsChecked == true
+            ? RealtimeFontSizeMode.Fixed
+            : RealtimeFontSizeMode.Auto);
     }
 
     /// <inheritdoc cref="TextColorMode_Changed"/>
@@ -857,9 +935,9 @@ public partial class RealtimePage : UserControl
     }
 
     private void BorderColorBtn_Click(object sender, RoutedEventArgs e) =>
-        PickColour(
-            SettingsService.Instance.Current.Realtime.BorderColor,
-            picked => Persist(s => s.Realtime.BorderColor = picked));
+        ColourPopup.Toggle(BorderColorBtn,
+            RealtimeSubtitleColors.Border(SettingsService.Instance.Current.Realtime.BorderColor),
+            colour => Persist(s => s.Realtime.BorderColor = RealtimeSubtitleColors.Format(colour)));
 
     /// <summary>
     /// The half's width is not known until the tray is laid out, so the marker is placed again
@@ -867,6 +945,10 @@ public partial class RealtimePage : UserControl
     /// </summary>
     private void TextColorModeThumb_SizeChanged(object sender, SizeChangedEventArgs e) =>
         MoveTextColorModeThumb(animate: false);
+
+    /// <inheritdoc cref="TextColorModeThumb_SizeChanged"/>
+    private void FontSizeModeThumb_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        MoveFontSizeModeThumb(animate: false);
 
     /// <inheritdoc cref="TextColorModeThumb_SizeChanged"/>
     private void ScrimColorModeThumb_SizeChanged(object sender, SizeChangedEventArgs e) =>
@@ -879,6 +961,10 @@ public partial class RealtimePage : UserControl
     private void MoveTextColorModeThumb(bool animate) =>
         MoveModeThumb(
             TextColorModeThumb, TextColorModeThumbShift, TextColorFixedRadio.IsChecked == true, animate);
+
+    private void MoveFontSizeModeThumb(bool animate) =>
+        MoveModeThumb(
+            FontSizeModeThumb, FontSizeModeThumbShift, FontSizeFixedRadio.IsChecked == true, animate);
 
     private void MoveScrimColorModeThumb(bool animate) =>
         MoveModeThumb(
@@ -951,33 +1037,9 @@ public partial class RealtimePage : UserControl
     private int CurrentScrimOpacity =>
         RealtimeSubtitleColors.ClampOpacity((int)Math.Round(ScrimOpacitySlider.Value));
 
-    /// <summary>
-    /// Opens the system colour picker on the current value and reports what came back.
-    /// </summary>
-    /// <remarks>
-    /// The native dialog, not one of ours: it already carries a full picker, the custom-colour slots
-    /// and every keyboard convention, and none of that is worth rebuilding for two fields. It has no
-    /// alpha channel, which suits a setting that has no alpha to offer — the scrim's is fixed, see
-    /// <see cref="RealtimeSubtitleColors"/>.
-    /// </remarks>
-    private void PickColour(string current, Action<string> onPicked)
-    {
-        var start = RealtimeSubtitleColors.Text(current);
-
-        using var dialog = new System.Windows.Forms.ColorDialog
-        {
-            // Opens on what is in effect, so a small adjustment starts from the current colour
-            // rather than from black.
-            Color = System.Drawing.Color.FromArgb(start.R, start.G, start.B),
-            FullOpen = true,
-            AnyColor = true,
-        };
-
-        if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
-
-        onPicked(RealtimeSubtitleColors.Format(
-            System.Windows.Media.Color.FromRgb(dialog.Color.R, dialog.Color.G, dialog.Color.B)));
-    }
+    /// <summary>Puts the stored size in 文字大小's box.</summary>
+    private void SyncFixedFontSize() =>
+        FixedFontSizeStepper.Value = SettingsService.Instance.Current.Realtime.FixedFontSize;
 
     private void Persist(Action<AppSettings> apply)
     {
@@ -1002,6 +1064,14 @@ public partial class RealtimePage : UserControl
         var scrim = RealtimeSubtitleColors.Scrim(realtime.ScrimColor, opacity);
 
         ScrimOpacityValue.Text = $"{opacity}%";
+
+        var fixedFontMode = realtime.FontSizeMode == RealtimeFontSizeMode.Fixed;
+        PreviewText.FontSize = fixedFontMode ? realtime.FixedFontSize : PreviewAutoFontSize;
+
+        // Greyed in 自動, as the colour box beside 文字顏色 is: there is no fixed size for it to set.
+        // Dimmed by hand as well, as the opacity row is: the box has no disabled look of its own.
+        FixedFontSizeStepper.IsEnabled = fixedFontMode;
+        FixedFontSizeStepper.Opacity = fixedFontMode ? 1.0 : 0.45;
 
         // The swatch shows the colour the user picked, so it is drawn opaque even for the scrim —
         // the preview below is where its translucency is on display.
@@ -1067,73 +1137,59 @@ public partial class RealtimePage : UserControl
         PreviewScrim.BorderThickness = new Thickness(
             realtime.BorderEnabled ? RealtimeSubtitleColors.BorderThickness : 0);
 
-        ResetAppearanceBtn.IsEnabled = !IsDefaultAppearance(realtime, opacity);
+        // A picker whose row no longer takes a colour of ours — switched to 自動 or 隨機, or the
+        // border turned off — has nothing left to set.
+        if (ColourPopup.OpenOn is { } open && (!open.IsEnabled || open.Visibility != Visibility.Visible))
+            ColourPopup.IsOpen = false;
+
+        ResetAppearanceBtn.IsEnabled = !realtime.HasDefaultAppearance(opacity);
     }
 
     /// <summary>
-    /// Whether every value on the card is still what it ships as, which is what decides the reset.
+    /// The size the preview is set at in 自動, which is what it was drawn at before 文字大小 existed.
     /// </summary>
     /// <remarks>
-    /// A reset that would do nothing still looks like it might, and the user has to press it to find
-    /// out. The opacity is passed in rather than read from the settings: mid-drag the slider is
-    /// deliberately ahead of what is stored, and a button that comes back to life a beat late reads
-    /// as having missed the drag.
+    /// One number for a mode that has none: in a session 自動 follows each source line, and this
+    /// page has no source line to follow, so the preview stays at a size that reads as an example.
     /// </remarks>
-    private static bool IsDefaultAppearance(RealtimeSettings realtime, int opacity)
-    {
-        var defaults = new RealtimeSettings();
-
-        return realtime.SampleSourceTextColor == defaults.SampleSourceTextColor
-            && realtime.NaturalBackgroundEnabled == defaults.NaturalBackgroundEnabled
-            && realtime.BorderEnabled == defaults.BorderEnabled
-            && realtime.BorderColorMode == defaults.BorderColorMode
-            && opacity == defaults.ScrimOpacity
-            && string.Equals(realtime.TextColor, defaults.TextColor, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(realtime.ScrimColor, defaults.ScrimColor, StringComparison.OrdinalIgnoreCase)
-            && string.Equals(realtime.BorderColor, defaults.BorderColor, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private void BlockCountDown_Click(object sender, RoutedEventArgs e) => StepBlockCount(-1);
-
-    private void BlockCountUp_Click(object sender, RoutedEventArgs e) => StepBlockCount(+1);
-
-    private void StepBlockCount(int delta)
-    {
-        var next = Math.Clamp(_blockCount + delta, MinBlocks, MaxBlocks);
-        if (next == _blockCount) return;
-
-        _blockCount = next;
-
-        // Kept, unlike the rest of a sitting: the shortcut has to offer the same number of blocks as
-        // this stepper and cannot read it off a page that is not open. See AppSettings.
-        SaveTranslationPreference(settings => settings.Realtime.BlockCount = next);
-
-        // The blocks kept from the last sitting were drawn to fill a different count, so they are
-        // no longer an answer to the question being asked. Dropped as the count moves rather than
-        // checked when they are offered back, so the user sees the rule they were given.
-        RealtimeSessionController.Instance.ForgetBlocks();
-
-        RenderBlockCount();
-    }
-
-    /// <summary>
-    /// Shows the count and switches off whichever button would do nothing.
-    /// </summary>
-    /// <remarks>
-    /// Disabled rather than silently ignored at the ends: a button that still looks pressable and
-    /// then does nothing reads as the application having missed the click.
-    /// </remarks>
-    private void RenderBlockCount()
-    {
-        var active = RealtimeSessionController.Instance.IsActive;
-
-        BlockCountText.Text = _blockCount.ToString();
-        BlockCountDown.IsEnabled = !active && _blockCount > MinBlocks;
-        BlockCountUp.IsEnabled = !active && _blockCount < MaxBlocks;
-    }
+    private const double PreviewAutoFontSize = 15;
 
     private void OnSessionStateChanged(object? sender, EventArgs e) =>
         Dispatcher.BeginInvoke(RenderState);
+
+    /// <summary>
+    /// The running bar's 顯示外觀 panel changed something (#355): this page shows it at once, so the
+    /// card says what the session is drawing with — and, after 結束, what the next one starts with.
+    /// </summary>
+    private void OnSessionAppearanceChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(ShowStoredAppearance);
+
+    /// <summary>
+    /// The running capsule changed the pair (#345): the pickers follow at once, locked as they are,
+    /// so the page says what the session is running with — and, after 結束, what the next one starts
+    /// on. The settings file already holds it, so the save the pickers' own handlers make on the way
+    /// past writes back the same values.
+    /// </summary>
+    private void OnSessionLanguagesChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            var realtime = SettingsService.Instance.Current.Realtime;
+            SrcLangBox.SelectedValue = LanguageData.GetValidRealtimeSourceCode(realtime.SourceLanguage);
+            TgtLangBox.SelectedValue = LanguageData.GetValidTargetCode(realtime.TargetLanguage);
+        });
+
+    /// <summary>
+    /// The running capsule changed the service: the picker follows, as it does for the pair. The list
+    /// is bound again around the new choice, so a hidden service the session has just left goes out
+    /// of it the way it would have had the user picked away from it here.
+    /// </summary>
+    private void OnSessionProviderChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(() =>
+        {
+            ProviderBox.SelectedValue = SettingsService.Instance.Current.Realtime.Provider;
+            BindPickers();
+            RenderProviderHint();
+        });
 
     private void RenderState()
     {
@@ -1148,8 +1204,6 @@ public partial class RealtimePage : UserControl
         TgtLangBox.IsEnabled = !active;
         ProviderBox.IsEnabled = !active;
         ScreenBox.IsEnabled = !active;
-        RenderBlockCount();
-
         // Nothing can start without a source language, so the button says so by being unavailable
         // rather than by refusing after the fact, and the field keeps its prompt until answered.
         var hasSource = SrcLangBox.SelectedValue is string;
@@ -1164,7 +1218,7 @@ public partial class RealtimePage : UserControl
 
         if (!active && !capturable)
         {
-            SetStatus(LocalizationService.Get("S.Realtime.RealtimeUnsupported"), isError: true);
+            SetStatus(LocalizationService.Get(WgcCapability.UnsupportedMessageKey), isError: true);
             return;
         }
 

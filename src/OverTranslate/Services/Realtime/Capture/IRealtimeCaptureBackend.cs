@@ -53,8 +53,43 @@ public interface IRealtimeCaptureBackend : IDisposable
     Bitmap? GrabRegion(Rectangle screenBounds);
 
     /// <summary>
+    /// Why <see cref="GrabRegion"/> just returned null for <paramref name="screenBounds"/>: the region
+    /// is not over the source any more, or the picture of it is only late.
+    /// </summary>
+    /// <remarks>
+    /// The difference decides whether what the region last showed is taken off the screen — see
+    /// RealtimeFrameLoss. Judged against the source as it is now, not against the last frame, which can
+    /// be of the source at another size. A backend that cannot tell answers
+    /// <see cref="CaptureMiss.Waiting"/>: clearing a translation that is still right is the worse
+    /// mistake, and a source that really went away is caught by its own signals.
+    /// </remarks>
+    CaptureMiss DescribeMiss(Rectangle screenBounds);
+
+    /// <summary>
+    /// Completes when a frame newer than the one <see cref="GrabRegion"/> now hands out has been
+    /// read back; a new task each time.
+    /// </summary>
+    /// <remarks>
+    /// For what can be done with a frame the moment it exists rather than at the next poll — which
+    /// is following a picture that has just started to move, where the wait for a poll is most of
+    /// the time the translations spend in the wrong place. A backend that cannot say never
+    /// completes it, and the polls are then all there is, as they always were.
+    /// </remarks>
+    Task NextFrame => Never;
+
+    private static readonly Task Never = new TaskCompletionSource().Task;
+
+    /// <summary>
     /// What this backend did over its lifetime, for the one line logged when the session ends. Free
     /// text — each source counts different things.
     /// </summary>
     string DescribeActivity();
+
+    /// <summary>
+    /// Where this backend's polls and frame handling are right now — the step each last entered,
+    /// for how long, on which thread. Kept in memory only and written to the log only by the
+    /// warnings about a session that did not stop, so a stuck call can be named from a log that has
+    /// nothing below Info in it.
+    /// </summary>
+    string DescribeSteps();
 }

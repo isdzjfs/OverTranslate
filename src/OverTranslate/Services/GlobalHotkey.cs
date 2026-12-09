@@ -25,7 +25,7 @@ public class GlobalHotkey : IDisposable
     /// <summary>The shortcut that opens the translation window.</summary>
     public const int TranslationWindowId = 9002;
 
-    /// <summary>The shortcut that pauses and resumes a running 即時翻譯 session.</summary>
+    /// <summary>The 即時翻譯 shortcut: starts framing, then translating, then pauses and resumes (#324).</summary>
     public const int RealtimePauseId = 9004;
 
     /// <summary>The shortcut that summons 取詞翻譯's popup.</summary>
@@ -34,7 +34,19 @@ public class GlobalHotkey : IDisposable
     /// <summary>The shortcut that replaces the selection with its translation.</summary>
     public const int QuickTranslateId = 9006;
 
+    /// <summary>The 原文對照 shortcut, held only while a realtime session is up (#398).</summary>
+    public const int RealtimeCompareId = 9007;
+
+    /// <summary>The 隱藏譯文 shortcut, held only while a realtime session is up.</summary>
+    public const int RealtimeHideId = 9008;
+
     public GlobalHotkey(int id) => _id = id;
+
+    /// <summary>
+    /// Whether Windows accepted the last <see cref="Register"/>. False when another program already
+    /// holds the combination, which RegisterHotKey reports by refusing and nothing else.
+    /// </summary>
+    public bool IsRegistered => _registered;
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -78,7 +90,10 @@ public class GlobalHotkey : IDisposable
     {
         if (msg == WM_HOTKEY && wParam.ToInt32() == _id)
         {
-            HotkeyPressed?.Invoke(this, EventArgs.Empty);
+            // WM_HOTKEY cannot say whether the press was the user's or one this application sent,
+            // so presses during and just after a send are dropped — see SyntheticKeyGuard.
+            if (SyntheticKeyGuard.Shared.AllowsShortcut($"hotkey {_id}"))
+                HotkeyPressed?.Invoke(this, EventArgs.Empty);
             handled = true;
         }
         return IntPtr.Zero;

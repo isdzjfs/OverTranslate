@@ -31,7 +31,7 @@ namespace OverTranslate.Views.Settings;
 /// </remarks>
 public partial class SettingsPage : UserControl
 {
-    private sealed record FontFamilyOption(string Value, string Display, MediaFontFamily PreviewFamily);
+    internal sealed record FontFamilyOption(string Value, string Display, MediaFontFamily PreviewFamily);
 
     private static readonly string[] InstalledFontFamilies = Fonts.SystemFontFamilies
         .Select(font => font.Source)
@@ -50,6 +50,15 @@ public partial class SettingsPage : UserControl
     private readonly DispatcherTimer _hotkeyGamepadRecordTimer;
     private readonly ushort[] _recordGamepadButtons = new ushort[4];
 
+    // Recognises Ctrl twice and Ctrl+C+C while a box records — the same detector the global hook
+    // uses, so what can be recorded is exactly what will fire. New for each recording.
+    private KeySequenceDetector? _recordSequences;
+
+    // Ctrl+C is held back this long before it is committed, because it may be the start of Ctrl+C+C.
+    // Longer than the detector's own window, so a second C inside it always gets there first.
+    private readonly DispatcherTimer _ctrlCCommitTimer;
+    private (HotkeyField Field, ShortcutTrigger Trigger, string Display)? _pendingCtrlC;
+
     /// <summary>
     /// One editable shortcut: the controls that edit it and the settings it reads and writes.
     /// </summary>
@@ -67,11 +76,12 @@ public partial class SettingsPage : UserControl
     /// read-only and starts recording when it is clicked, so a button beside it would have been a
     /// second way to do the one thing clicking the box already does.
     /// </remarks>
-    /// <param name="EnabledBox">
-    /// The tick that turns this shortcut off, or null for the capture one, which has no tick at all
-    /// and no setting behind it because that shortcut is the feature the application is for. Null
-    /// here is what says "this row cannot be turned off".
+    /// <param name="ClearButton">
+    /// The ✕ that clears this shortcut, which is how a shortcut is turned off (#398), or null for the
+    /// capture one, which cannot be cleared and has no setting behind it because that shortcut is the
+    /// feature the application is for. Null here is what says "this row cannot be turned off".
     /// </param>
+    /// <param name="IsSet">Whether the shortcut is set; false is shown as 未設定.</param>
     /// <remarks>
     /// A row shadowed by a higher-priority shortcut says nothing about it. Priority still decides
     /// which of two shortcuts sharing a combination is registered — see
@@ -82,12 +92,14 @@ public partial class SettingsPage : UserControl
         HotkeyAction Action,
         string NameKey,
         TextBox Box,
+        FrameworkElement ElevatedNote,
         Func<AppSettings, string> Display,
         Func<AppSettings, ShortcutTrigger> Trigger,
         Action<AppSettings, ShortcutTrigger, string> Apply,
         bool AdvertisedInShell,
-        // Fully qualified: WinForms is also referenced here and has its own CheckBox.
-        System.Windows.Controls.CheckBox? EnabledBox = null,
+        // Fully qualified: WinForms is also referenced here and has its own Button.
+        System.Windows.Controls.Button? ClearButton = null,
+        Func<AppSettings, bool>? IsSet = null,
         Action<AppSettings, bool>? SetEnabled = null);
 
     private HotkeyField[] _hotkeyFields = [];
@@ -101,6 +113,15 @@ public partial class SettingsPage : UserControl
     public SettingsPage()
     {
         InitializeComponent();
+        VerboseLoggingSwitch.SetLabels("S.Settings.AppLogNormal", "S.Settings.AppLogDetailed");
+
+        // While shown only, like the other static events a page listens to.
+        Loaded += (_, _) =>
+        {
+            AppServices.LocalAi.Changed += OnLocalAiChanged;
+            UpdateLocalAiStatus();
+        };
+        Unloaded += (_, _) => AppServices.LocalAi.Changed -= OnLocalAiChanged;
 
         // In the order the page lists them, which is not the order HotkeyBindings resolves them in:
         // there, position is priority and the newest shortcut goes last, while here it is what a
@@ -111,6 +132,7 @@ public partial class SettingsPage : UserControl
                 HotkeyAction.Capture,
                 "S.Settings.CaptureHotkey",
                 HotkeyBox,
+                CaptureElevatedNote,
                 s => s.HotkeyDisplay,
                 s => HotkeyBindings.TriggerFor(s, HotkeyAction.Capture),
                 ApplyCaptureTrigger,
@@ -119,46 +141,83 @@ public partial class SettingsPage : UserControl
                 HotkeyAction.QuickLookup,
                 "S.Settings.QuickLookupHotkey",
                 QuickLookupHotkeyBox,
+                QuickLookupElevatedNote,
                 s => s.QuickLookupHotkeyDisplay,
                 s => HotkeyBindings.TriggerFor(s, HotkeyAction.QuickLookup),
                 ApplyQuickLookupTrigger,
                 AdvertisedInShell: true,
-                QuickLookupHotkeyEnabledCheckBox,
+                QuickLookupHotkeyClearBtn,
+                s => s.QuickLookupHotkeyEnabled,
                 (s, on) => s.QuickLookupHotkeyEnabled = on),
             new HotkeyField(
                 HotkeyAction.QuickTranslate,
                 "S.Settings.QuickTranslateHotkey",
                 QuickTranslateHotkeyBox,
+                QuickTranslateElevatedNote,
                 s => s.QuickTranslateHotkeyDisplay,
                 s => HotkeyBindings.TriggerFor(s, HotkeyAction.QuickTranslate),
                 ApplyQuickTranslateTrigger,
                 AdvertisedInShell: false,
-                QuickTranslateHotkeyEnabledCheckBox,
+                QuickTranslateHotkeyClearBtn,
+                s => s.QuickTranslateHotkeyEnabled,
                 (s, on) => s.QuickTranslateHotkeyEnabled = on),
             new HotkeyField(
                 HotkeyAction.TranslationWindow,
                 "S.Settings.WindowHotkey",
                 WindowHotkeyBox,
+                WindowElevatedNote,
                 s => s.TranslationWindowHotkeyDisplay,
                 s => HotkeyBindings.TriggerFor(s, HotkeyAction.TranslationWindow),
                 ApplyWindowTrigger,
                 AdvertisedInShell: false,
-                WindowHotkeyEnabledCheckBox,
+                WindowHotkeyClearBtn,
+                s => s.TranslationWindowHotkeyEnabled,
                 (s, on) => s.TranslationWindowHotkeyEnabled = on),
             new HotkeyField(
                 HotkeyAction.RealtimePause,
                 "S.Settings.RealtimePauseHotkey",
                 RealtimePauseHotkeyBox,
+                RealtimePauseElevatedNote,
                 s => s.RealtimePauseHotkeyDisplay,
                 s => HotkeyBindings.TriggerFor(s, HotkeyAction.RealtimePause),
                 ApplyRealtimePauseTrigger,
                 AdvertisedInShell: false,
-                RealtimePauseHotkeyEnabledCheckBox,
+                RealtimePauseHotkeyClearBtn,
+                s => s.RealtimePauseHotkeyEnabled,
                 (s, on) => s.RealtimePauseHotkeyEnabled = on),
+            new HotkeyField(
+                HotkeyAction.RealtimeCompare,
+                "S.Settings.RealtimeCompareHotkey",
+                RealtimeCompareHotkeyBox,
+                RealtimeCompareElevatedNote,
+                s => s.RealtimeCompareHotkeyDisplay,
+                s => HotkeyBindings.TriggerFor(s, HotkeyAction.RealtimeCompare),
+                ApplyRealtimeCompareTrigger,
+                AdvertisedInShell: false,
+                RealtimeCompareHotkeyClearBtn,
+                s => s.RealtimeCompareHotkeyEnabled,
+                (s, on) => s.RealtimeCompareHotkeyEnabled = on),
+            new HotkeyField(
+                HotkeyAction.RealtimeHide,
+                "S.Settings.RealtimeHideHotkey",
+                RealtimeHideHotkeyBox,
+                RealtimeHideElevatedNote,
+                s => s.RealtimeHideHotkeyDisplay,
+                s => HotkeyBindings.TriggerFor(s, HotkeyAction.RealtimeHide),
+                ApplyRealtimeHideTrigger,
+                AdvertisedInShell: false,
+                RealtimeHideHotkeyClearBtn,
+                s => s.RealtimeHideHotkeyEnabled,
+                (s, on) => s.RealtimeHideHotkeyEnabled = on),
         ];
 
         _hotkeyGamepadRecordTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(45) };
         _hotkeyGamepadRecordTimer.Tick += (_, _) => PollRecordingGamepad();
+        _ctrlCCommitTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(KeySequenceDetector.RepeatMaxGap + 100),
+        };
+        _ctrlCCommitTimer.Tick += (_, _) => CommitPendingCtrlC();
 
         _statusHold = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
         _statusHold.Tick += (_, _) => { _statusHold.Stop(); FadeStatusOut(); };
@@ -173,14 +232,23 @@ public partial class SettingsPage : UserControl
             LocalizationService.LanguageChanged += OnLanguageChanged;
             SettingsService.Instance.OcrDebugChanged += OnOcrDebugChanged;
             SettingsService.Instance.CaptureOptionsChanged += OnCaptureOptionsChanged;
+            SettingsService.Instance.ProviderChanged += OnProviderChanged;
             OnOcrDebugChanged(this, EventArgs.Empty);
+            // The translation service may have changed while this page was not showing (文字翻譯
+            // shares its place in the shell).
+            RenderSpeechInUse();
             OnCaptureOptionsChanged(this, EventArgs.Empty);
+            SubscribeModels();
+            SubscribeAssets();
         };
         Unloaded += (_, _) =>
         {
             LocalizationService.LanguageChanged -= OnLanguageChanged;
             SettingsService.Instance.OcrDebugChanged -= OnOcrDebugChanged;
             SettingsService.Instance.CaptureOptionsChanged -= OnCaptureOptionsChanged;
+            SettingsService.Instance.ProviderChanged -= OnProviderChanged;
+            UnsubscribeModels();
+            UnsubscribeAssets();
             StopRecording();
         };
 
@@ -201,23 +269,15 @@ public partial class SettingsPage : UserControl
         {
             var s = SettingsService.Instance.Current;
 
-            foreach (var field in _hotkeyFields) field.Box.Text = field.Display(s);
-
-            // The ticks, then the "a shortcut above took this" lines the ticks can change. The
-            // availability pass is explicit because the toggle handler ignores changes made while
-            // loading, so nothing else would grey these rows out on the way in.
-            foreach (var binding in HotkeyBindings.Resolve(s))
-                if (FieldFor(binding.Action)?.EnabledBox is { } box)
-                    box.IsChecked = binding.Enabled;
-
-            foreach (var field in _hotkeyFields) ApplyHotkeyRowAvailability(field);
+            foreach (var field in _hotkeyFields) ShowStoredShortcut(field, s);
 
             LightThemeRadio.IsChecked = s.Theme != ThemeService.Dark;
             DarkThemeRadio.IsChecked  = s.Theme == ThemeService.Dark;
 
-            var selectedFont = CaptureTranslationFont.NormalizeSelection(s.Capture.FontFamily);
-            CaptureFontFamilyBox.ItemsSource = FontFamilyOptions(selectedFont);
-            CaptureFontFamilyBox.SelectedValue = selectedFont;
+            var (fontOptions, selectedFontValue) = BuildFontFamilyOptions(
+                InstalledFontFamilies, s.Capture.FontFamily, LocalizationService.Get("S.Settings.CaptureFontDefault"));
+            CaptureFontFamilyBox.ItemsSource = fontOptions;
+            CaptureFontFamilyBox.SelectedValue = selectedFontValue;
             if (CaptureFontFamilyBox.SelectedValue == null)
                 CaptureFontFamilyBox.SelectedIndex = 0;
 
@@ -227,28 +287,28 @@ public partial class SettingsPage : UserControl
             UiLanguageBox.SelectedValue = LocalizationService.Current;
             if (UiLanguageBox.SelectedValue == null) UiLanguageBox.SelectedIndex = 0;
 
-            QuickTranslateSourceBox.ItemsSource = LanguageData.SourceLanguages;
-            QuickTranslateTargetBox.ItemsSource = LanguageData.TargetLanguages;
-            QuickTranslateSourceBox.SelectedValue = LanguageData.GetValidSourceCode(s.QuickTranslate.SourceLanguage);
-            QuickTranslateTargetBox.SelectedValue = LanguageData.GetValidTargetCode(s.QuickTranslate.TargetLanguage);
-            QuickTranslateSourceBox.Items.Refresh();
-            QuickTranslateTargetBox.Items.Refresh();
 
             StartupCheckBox.IsChecked = StartupService.IsEnabled;
 
-            AutoTranslateCheckBox.IsChecked = s.AutoTranslateAfterSelection;
 
             SaveScreenshotCheckBox.IsChecked = s.SaveScreenshotToDisk;
             ScreenshotPathBox.Text = ScreenshotSaveService.ResolveDirectory(s.ScreenshotSavePath);
 
-            VerboseLoggingCheckBox.IsChecked = s.VerboseLogging;
+            VerboseLoggingSwitch.IsSecondSelected = s.VerboseLogging;
 
             OcrLineBoxesCheckBox.IsChecked = s.OcrDebug.ShowLineBoxes;
             TextGroupBoxesCheckBox.IsChecked = s.OcrDebug.ShowGroupBoxes;
             DebugSourceOnlyRadio.IsChecked = !s.OcrDebug.ShowOnTranslation;
             DebugSourceAndTranslationRadio.IsChecked = s.OcrDebug.ShowOnTranslation;
 
+            LoadProviderRows(s);
             RefreshServiceTiles();
+            RefreshGlossaryRow();
+            SpeechProviderPicker.ItemsSource = SpeechProviders.All
+                .Select(provider => new SpeechChoice(provider, SpeechProviders.Display(provider))).ToList();
+            SpeechProviderPicker.SelectedValue = s.SpeechProvider;
+            SpeechFollowsSwitch.IsChecked = s.SpeechFollowsProvider;
+            RenderSpeechInUse();
             UpdateScreenshotPathVisibility();
             UpdateDebugScopeAvailability();
             UpdateVerboseLoggingAvailability();
@@ -262,63 +322,168 @@ public partial class SettingsPage : UserControl
 
     // ── Persistence ──────────────────────────────────────────────────────────
 
-    private int _quickTranslateFoldVersion;
-
-    private void QuickTranslateSettings_Toggled(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// 替換翻譯's languages open over the shell, as a service's settings do, so the card covers the
+    /// rail as well — see <see cref="QuickTranslateSettingsOverlay"/>.
+    /// </summary>
+    private void QuickTranslateSettingsBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (QuickTranslateSettingsFold is null) return;
-
-        var expanded = QuickTranslateSettingsToggle.IsChecked == true;
-        var version = ++_quickTranslateFoldVersion;
-        var fold = QuickTranslateSettingsFold;
-        var body = QuickTranslateSettingsBody;
-        var fromHeight = fold.Visibility == Visibility.Collapsed ? 0 : fold.ActualHeight;
-        if (expanded) fold.Visibility = Visibility.Visible;
-
-        void Finish()
-        {
-            fold.BeginAnimation(HeightProperty, null);
-            body.BeginAnimation(OpacityProperty, null);
-            fold.Height = expanded ? double.NaN : 0;
-            body.Opacity = expanded ? 1 : 0;
-            fold.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        if (!IsLoaded || !SystemParameters.ClientAreaAnimation)
-        {
-            Finish();
-            return;
-        }
-
-        // Measure the body at the available width, including wrapped hints and its top margin.
-        // Return to Auto after opening so resizing and language changes can reflow naturally.
-        var width = ((FrameworkElement)fold.Parent).ActualWidth;
-        body.Measure(new System.Windows.Size(width, double.PositiveInfinity));
-        var target = expanded ? body.DesiredSize.Height : 0;
-        fold.Height = fromHeight;
-        var duration = TimeSpan.FromMilliseconds(expanded ? 200 : 160);
-        var height = new DoubleAnimation(target, duration)
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        height.Completed += (_, _) =>
-        {
-            if (version == _quickTranslateFoldVersion) Finish();
-        };
-        fold.BeginAnimation(HeightProperty, height);
-        body.BeginAnimation(OpacityProperty, new DoubleAnimation(expanded ? 1 : 0, duration));
+        if (Window.GetWindow(this) is Shell.ShellWindow shell)
+            shell.OpenQuickTranslateSettings();
     }
 
-    private void QuickTranslateLanguage_Changed(object sender, SelectionChangedEventArgs e)
-    {
-        if (_loading || QuickTranslateSourceBox.SelectedValue is not string source ||
-            QuickTranslateTargetBox.SelectedValue is not string target) return;
+    // ── 朗讀服務 (#436) ─────────────────────────────────────────────────────
 
-        Persist(s =>
+    private sealed record SpeechChoice(SpeechProvider Provider, string Display);
+
+    private void SpeechProviderPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SpeechProviderPicker.SelectedValue is SpeechProvider provider)
+            Persist(s => s.SpeechProvider = provider);
+        RenderSpeechInUse();
+    }
+
+    private void SpeechFollowsSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        Persist(s => s.SpeechFollowsProvider = SpeechFollowsSwitch.IsChecked == true);
+        RenderSpeechInUse();
+    }
+
+    // Changed in 文字翻譯, on the capture toolbar or in 取詞翻譯 while this page is open.
+    private void OnProviderChanged(object? sender, EventArgs e) => RenderSpeechInUse();
+
+    /// <summary>
+    /// 「目前使用：…」 under the card's title, with 「（跟隨翻譯服務）」 while the translation service's
+    /// own voice reads — the picker is still a choice then, for the translation services with no
+    /// voice of their own, but not always the one that reads, and without this line changing it
+    /// looked like it did nothing (#436).
+    /// </summary>
+    private void RenderSpeechInUse()
+    {
+        var (before, name, after) = SpeechProviders.InUseParts(SettingsService.Instance.Current);
+        SpeechInUseBefore.Text = before;
+        SpeechInUseName.Text = name;
+        SpeechInUseAfter.Text = after;
+        // Runs leave Text empty: FieldHint's empty-text trigger is overridden in the XAML, and the
+        // line is named here for UI Automation.
+        System.Windows.Automation.AutomationProperties.SetName(SpeechInUseText, before + name + after);
+    }
+
+    // ── 詞彙表 (#228) ───────────────────────────────────────────────────────
+
+    private sealed record GlossaryChoice(string Id, string Display);
+
+    private bool _glossaryLoading;
+
+    /// <summary>The glossary row: which one is in use.</summary>
+    /// <remarks>
+    /// Public because the shell calls it when the glossary card closes.
+    ///
+    /// <para>No warning when the glossary's language is not one being translated into. 截圖翻譯,
+    /// 即時翻譯 and 替換翻譯 each have a target language of their own, and a glossary that applies to
+    /// only one of them is ordinary use; one line here cannot say which of them it applies to. The
+    /// card says, above the entries, which language it applies to.</para>
+    /// </remarks>
+    public void RefreshGlossaryRow()
+    {
+        var glossary = SettingsService.Instance.Current.Glossary;
+        _glossaryLoading = true;
+        try
         {
-            s.QuickTranslate.SourceLanguage = LanguageData.GetValidSourceCode(source);
-            s.QuickTranslate.TargetLanguage = LanguageData.GetValidTargetCode(target);
-        });
+            GlossaryPicker.ItemsSource = new[] { new GlossaryChoice("", LocalizationService.Get("S.Glossary.None")) }
+                .Concat(glossary.Lists.Select(list => new GlossaryChoice(list.Id, LocalizationService.Format(
+                    "S.Glossary.ListItem",
+                    list.Name.Length > 0 ? list.Name : LocalizationService.Get("S.Glossary.Unnamed"),
+                    list.Entries.Count))))
+                .ToList();
+            GlossaryPicker.SelectedValue = glossary.Active?.Id ?? "";
+        }
+        finally
+        {
+            _glossaryLoading = false;
+        }
+    }
+
+    private void GlossaryPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_glossaryLoading || GlossaryPicker.SelectedValue is not string id) return;
+        var copy = SettingsService.Instance.Current.Glossary.Clone();
+        copy.ActiveId = id;
+        SettingsService.Instance.Current.Glossary = copy;
+        SettingsService.Instance.Save();
+        RefreshGlossaryRow();
+    }
+
+    private void GlossaryManageBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is Shell.ShellWindow shell)
+            shell.OpenGlossary();
+    }
+
+    /// <summary>
+    /// The service rows in 翻譯服務設定, each with the service it switches.
+    /// </summary>
+    /// <remarks>
+    /// Paired by position: the markup lists the rows in <see cref="LanguageData.Providers"/> order,
+    /// which is the menus' order too, and SettingsPageMarkupTests holds the two lists together.
+    /// </remarks>
+    private List<(System.Windows.Controls.CheckBox Row, TranslationProvider Provider)> ProviderRows() =>
+        ProviderGrid.Children.OfType<System.Windows.Controls.CheckBox>()
+            .Concat(ProviderKeyedList.Children.OfType<System.Windows.Controls.CheckBox>())
+            .Zip(LanguageData.Providers, (row, item) => (row, item.Provider))
+            .ToList();
+
+    private void LoadProviderRows(AppSettings s)
+    {
+        var hidden = ProviderVisibility.Hidden(s);
+        var rows = ProviderRows();
+        foreach (var (row, provider) in rows)
+            row.IsChecked = !hidden.Contains(provider);
+        LockLastProviderRow(rows);
+    }
+
+    /// <summary>
+    /// Saves which services the menus offer. At least one stays offered: the last row still on is
+    /// tagged Locked, and pressing it anyway turns it straight back on. Not IsEnabled, which would
+    /// take the row's 設定 button with it.
+    /// </summary>
+    private void ProviderCard_Toggled(object sender, RoutedEventArgs e)
+    {
+        // Not while the markup is still being read, nor while LoadProviderRows puts the stored state
+        // on the rows one at a time — on the way there, every row can briefly be off.
+        if (_loading || !IsInitialized) return;
+
+        var rows = ProviderRows();
+        if (rows.All(r => r.Row.IsChecked != true))
+        {
+            ((System.Windows.Controls.CheckBox)sender).IsChecked = true;
+            return;
+        }
+        LockLastProviderRow(rows);
+
+        var hidden = rows.Where(r => r.Row.IsChecked != true).Select(r => r.Provider).ToList();
+        if (SettingsService.Instance.UpdateHiddenProviders(hidden)) FlashSaved();
+
+        // Switched off, the model has no business staying in memory until the idle time runs out.
+        if (hidden.Contains(TranslationProvider.LocalAI)) AppServices.LocalAi.Release();
+    }
+
+    private static void LockLastProviderRow(
+        List<(System.Windows.Controls.CheckBox Row, TranslationProvider Provider)> rows)
+    {
+        var on = rows.Where(r => r.Row.IsChecked == true).ToList();
+        foreach (var (row, _) in rows)
+            row.Tag = on.Count == 1 && on[0].Row == row ? "Locked" : null;
+    }
+
+    /// <summary>
+    /// Two rows across where each half has room for the longest name beside its mark and switch —
+    /// 「Google (стандартный)」 — and one where not.
+    /// </summary>
+    private void ProviderGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        const double MinRowWidth = 360;
+        ProviderGrid.Columns = e.NewSize.Width >= 2 * MinRowWidth ? 2 : 1;
     }
 
     private void Persist(Action<AppSettings> apply)
@@ -327,40 +492,6 @@ public partial class SettingsPage : UserControl
         apply(SettingsService.Instance.Current);
         SettingsService.Instance.Save();
         FlashSaved();
-    }
-
-    private static List<FontFamilyOption> FontFamilyOptions(string selected)
-    {
-        var options = InstalledFontFamilies
-            .Select(source => new FontFamilyOption(
-                source,
-                source,
-                CaptureTranslationFont.Resolve(source)))
-            .ToList();
-
-        // Keep a hand-edited or now-uninstalled choice visible. Rendering still falls through to
-        // the default stack, and the user can replace it with any family currently installed.
-        if (selected.Length > 0 && !options.Any(option =>
-                option.Value.Equals(selected, StringComparison.OrdinalIgnoreCase)))
-        {
-            options.Insert(0, new FontFamilyOption(
-                selected,
-                selected,
-                CaptureTranslationFont.Resolve(selected)));
-        }
-
-        options.Insert(0, new FontFamilyOption(
-            "",
-            LocalizationService.Get("S.Settings.CaptureFontDefault"),
-            CaptureTranslationFont.Resolve("")));
-        return options;
-    }
-
-    private void CaptureFontFamilyBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_loading || CaptureFontFamilyBox.SelectedValue is not string selected) return;
-
-        Persist(s => s.Capture.FontFamily = CaptureTranslationFont.NormalizeSelection(selected));
     }
 
     private void FlashSaved() => FlashSuccess(LocalizationService.Get("S.Settings.Saved"));
@@ -443,6 +574,7 @@ public partial class SettingsPage : UserControl
     {
         _ when ReferenceEquals(sender, DeepLConfigureBtn)  => TranslationProvider.DeepL,
         _ when ReferenceEquals(sender, OpenAiConfigureBtn) => TranslationProvider.OpenAI,
+        _ when ReferenceEquals(sender, LocalAiConfigureBtn) => TranslationProvider.LocalAI,
         _ => null,
     };
 
@@ -478,7 +610,34 @@ public partial class SettingsPage : UserControl
             s.OpenAiApiKey.Trim().Length > 0 ||
             s.OpenAi.Profiles.Count > 0;
         WriteServiceBadge(OpenAiBadge, OpenAiBadgeText, configured: openAiTouched, required: false);
+
+        UpdateLocalAiStatus();
     }
+
+    /// <summary>The third line of the 本機 AI 翻譯 row: what it is doing now.</summary>
+    private void UpdateLocalAiStatus()
+    {
+        var service = AppServices.LocalAi;
+        var downloading = service.Store.Downloading;
+        var active = service.ActiveModel;
+
+        var (text, brush) = (downloading, active) switch
+        {
+            ({ }, _) => (LocalizationService.Format("S.LocalAi.CardDownloading", (int)(service.Store.Fraction * 100)), "AppAccent"),
+            (null, { } model) when service.Host.State == Services.LocalAi.LocalAiServerState.Running =>
+                (LocalizationService.Format("S.LocalAi.CardRunning", model.ShortName), "AppSuccess"),
+            (null, { } model) => (LocalizationService.Format("S.LocalAi.CardReady", model.ShortName), "AppSuccess"),
+            _ when service.ChosenModel is { } chosen && service.Store.LacksOnlyRuntime(chosen) =>
+                (LocalizationService.Get("S.LocalAi.ChipNoRuntime"), "AppWarning"),
+            _ => (LocalizationService.Get("S.LocalAi.CardNoModel"), "AppWarning"),
+        };
+
+        LocalAiStatus.Text = text;
+        LocalAiStatus.SetResourceReference(TextBlock.ForegroundProperty, brush);
+    }
+
+    private void OnLocalAiChanged(object? sender, EventArgs e) =>
+        Dispatcher.BeginInvoke(UpdateLocalAiStatus, System.Windows.Threading.DispatcherPriority.Background);
 
     /// <param name="required">
     /// Whether the service refuses to run until it is configured. Only that case is worth a warning
@@ -502,13 +661,6 @@ public partial class SettingsPage : UserControl
 
     // ── General ──────────────────────────────────────────────────────────────
 
-    private void AutoTranslate_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_loading) return;
-        SettingsService.Instance.UpdateCaptureOptions(autoTranslate: AutoTranslateCheckBox.IsChecked == true);
-        FlashSaved();
-    }
-
     // Startup lives in the registry rather than the settings file, so it saves on its own path
     private void Startup_Toggled(object sender, RoutedEventArgs e)
     {
@@ -525,12 +677,11 @@ public partial class SettingsPage : UserControl
     }
 
     // Takes effect on the next line written, not on the next launch — the level is applied before it
-    // is stored, so a user who is mid-reproduction can tick the box and keep going.
-    private void VerboseLogging_Toggled(object sender, RoutedEventArgs e)
+    // is stored, so a user who is mid-reproduction can switch to 詳細 and keep going.
+    private void VerboseLoggingSwitch_SelectionChanged(object? sender, bool verbose)
     {
         if (_loading) return;
 
-        bool verbose = VerboseLoggingCheckBox.IsChecked == true;
         LogLevelService.Apply(verbose);
         Persist(s => s.VerboseLogging = verbose);
     }
@@ -764,14 +915,14 @@ public partial class SettingsPage : UserControl
         MoveDebugScopeThumb(animate: false);
 
     /// <summary>
-    /// An environment variable outranks this setting, so when one is set the checkbox says so rather
+    /// An environment variable outranks this setting, so when one is set the switch says so rather
     /// than accepting clicks that change nothing.
     /// </summary>
     private void UpdateVerboseLoggingAvailability()
     {
         if (!LogLevelService.IsOverriddenByEnvironment) return;
 
-        VerboseLoggingCheckBox.IsEnabled = false;
+        VerboseLoggingSwitch.IsEnabled = false;
         VerboseLoggingHint.Text = LocalizationService.Get("S.Settings.LoggingEnvOverride");
     }
 
@@ -781,6 +932,49 @@ public partial class SettingsPage : UserControl
         var theme = DarkThemeRadio.IsChecked == true ? ThemeService.Dark : ThemeService.Light;
         ThemeService.Apply(theme);
         Persist(s => s.Theme = theme);
+    }
+
+    internal static (List<FontFamilyOption> Options, string SelectedValue) BuildFontFamilyOptions(
+        IEnumerable<string> installedFamilies, string? selectedFamily, string defaultDisplay)
+    {
+        var selected = CaptureTranslationFont.NormalizeSelection(selectedFamily);
+        var options = installedFamilies
+            .Select(source => new FontFamilyOption(
+                source,
+                source,
+                CaptureTranslationFont.Resolve(source)))
+            .ToList();
+
+        // Match case-insensitively so WPF's case-sensitive ComboBox.SelectedValue lookup lands on
+        // the installed option instead of falling back to Default when casing differs.
+        var match = selected.Length > 0
+            ? options.FirstOrDefault(option =>
+                option.Value.Equals(selected, StringComparison.OrdinalIgnoreCase))
+            : null;
+
+        // Keep a hand-edited or now-uninstalled choice visible. Rendering still falls through to
+        // the default stack, and the user can replace it with any family currently installed.
+        if (selected.Length > 0 && match is null)
+        {
+            match = new FontFamilyOption(
+                selected,
+                selected,
+                CaptureTranslationFont.Resolve(selected));
+            options.Insert(0, match);
+        }
+
+        options.Insert(0, new FontFamilyOption(
+            "",
+            defaultDisplay,
+            CaptureTranslationFont.Resolve("")));
+        return (options, match?.Value ?? "");
+    }
+
+    private void CaptureFontFamilyBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || CaptureFontFamilyBox.SelectedValue is not string selected) return;
+
+        Persist(s => s.Capture.FontFamily = CaptureTranslationFont.NormalizeSelection(selected));
     }
 
     private void UiLanguageBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -811,6 +1005,7 @@ public partial class SettingsPage : UserControl
     private void OnLanguageChanged(object? sender, EventArgs e)
     {
         LoadSettings();
+        RefreshAssets();
     }
 
     private void SaveScreenshotCheckBox_Toggled(object sender, RoutedEventArgs e)
@@ -822,8 +1017,9 @@ public partial class SettingsPage : UserControl
     }
 
     /// <summary>
-    /// The capture toolbar's 顯示更多 panel sets the same two switches, and this page may be open
-    /// behind the capture while it does.
+    /// The capture toolbar's 設定 panel sets 儲存截圖 too, and this page may be open behind the
+    /// capture while it does. 自動翻譯 is that panel's alone now: it is a capture behaviour, and the
+    /// toolbar is where it is changed and seen to take effect.
     /// </summary>
     private void OnCaptureOptionsChanged(object? sender, EventArgs e)
     {
@@ -831,7 +1027,6 @@ public partial class SettingsPage : UserControl
         _loading = true;
         try
         {
-            AutoTranslateCheckBox.IsChecked = SettingsService.Instance.Current.AutoTranslateAfterSelection;
             SaveScreenshotCheckBox.IsChecked = SettingsService.Instance.Current.SaveScreenshotToDisk;
         }
         finally { _loading = loading; }
@@ -1195,7 +1390,7 @@ public partial class SettingsPage : UserControl
 
         try
         {
-            Clipboard.SetText(code);
+            ClipboardWriter.SetText(code);
             FlashSuccess(LocalizationService.Get("S.Settings.DiagnosticsCodeCopied"));
         }
         catch (Exception)
@@ -1232,56 +1427,42 @@ public partial class SettingsPage : UserControl
     private HotkeyField? FieldFor(HotkeyAction action) =>
         _hotkeyFields.FirstOrDefault(field => field.Action == action);
 
-    /// <summary>
-    /// Greys out the box and the record button of a shortcut that is switched off.
-    /// </summary>
-    /// <remarks>
-    /// The tick is the whole row's switch, so leaving the rest of the row live invites the user to
-    /// record a combination for a shortcut that will not be registered — an edit that appears to work
-    /// and changes nothing.
-    ///
-    /// Only the tick does this. A row shadowed by a higher-priority shortcut stays editable on
-    /// purpose: re-recording it onto a free combination is exactly how that is fixed, and disabling
-    /// the row would take the fix away along with the problem.
-    /// </remarks>
-    private static void ApplyHotkeyRowAvailability(HotkeyField field)
+    /// <summary>The ✕ over a box: clears that shortcut.</summary>
+    private void HotkeyClear_Click(object sender, RoutedEventArgs e)
     {
-        // No tick means the row cannot be switched off at all — the capture shortcut.
-        var on = field.EnabledBox is not { } box || box.IsChecked == true;
-
-        field.Box.IsEnabled = on;
-
-        // Describe the next action on load and after each toggle.
-        if (field.EnabledBox is { } toggle)
-        {
-            toggle.SetResourceReference(ToolTipProperty,
-                on ? "S.Settings.HotkeyDisable" : "S.Settings.HotkeyEnable");
-            System.Windows.Automation.AutomationProperties.SetName(toggle, LocalizationService.Get(field.NameKey));
-        }
+        if (_hotkeyFields.FirstOrDefault(f => ReferenceEquals(f.ClearButton, sender)) is { } field)
+            ClearShortcut(field);
     }
 
-    private void HotkeyEnabled_Toggled(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// Turns a shortcut off by leaving it unset, which replaced the switch each row used to have.
+    /// </summary>
+    /// <remarks>
+    /// Only the flag is written; the combination stays in the settings file and is simply not shown.
+    /// Nothing offers it back — the way out of 未設定 is recording, which is where a combination
+    /// another shortcut holds is refused. See <see cref="AppSettings.TranslationWindowHotkeyEnabled"/>.
+    /// </remarks>
+    private void ClearShortcut(HotkeyField field)
     {
-        if (_loading) return;
+        if (field.SetEnabled is not { } setEnabled) return;
 
-        var field = _hotkeyFields.FirstOrDefault(f => ReferenceEquals(f.EnabledBox, sender));
-        if (field?.SetEnabled is not { } setEnabled || field.EnabledBox is not { } box) return;
-
-        // Switching a row off while it is waiting for a key would leave it recording into a control
-        // about to be disabled, and the tick would look like it had done nothing.
         if (ReferenceEquals(_recording, field)) StopRecording();
 
-        Persist(s => setEnabled(s, box.IsChecked == true));
-        ApplyHotkeyRowAvailability(field);
+        Persist(s => setEnabled(s, false));
+        ShowStoredShortcut(field, SettingsService.Instance.Current);
+        AfterShortcutChanged(field);
+    }
 
-        // The global hooks are bound from these settings, so the tick means nothing until they are
-        // rebound — without this the shortcut keeps working until the application is restarted, and
-        // a switch that takes effect later is worse than no switch.
+    /// <summary>Rebinds the shortcuts and refreshes the rail after one of them changed.</summary>
+    private void AfterShortcutChanged(HotkeyField field)
+    {
+        // The global hook holds the old trigger until it is rebound.
         if (System.Windows.Application.Current.MainWindow is MainWindow main)
             main.ReRegisterHotkey();
 
-        // A row the rail advertises drops its combination when it is switched off, so the rail is
-        // as wrong after a tick as it is after a re-record.
+        // The nav rail advertises these beside 截圖翻譯 and 取詞翻譯 and is on screen right now, so it
+        // has to be told; nothing else re-reads them until the shell is next shown or activated. The
+        // other shortcuts are advertised nowhere, so there is nothing to refresh.
         if (field.AdvertisedInShell && Window.GetWindow(this) is Shell.ShellWindow shell)
             shell.RefreshHotkeyHints();
     }
@@ -1350,6 +1531,38 @@ public partial class SettingsPage : UserControl
         }
     }
 
+    private static void ApplyRealtimeCompareTrigger(AppSettings s, ShortcutTrigger trigger, string display)
+    {
+        s.RealtimeCompareHotkeyInputKind = trigger.Kind;
+        s.RealtimeCompareHotkeyDisplay = display;
+        if (trigger.Kind == ShortcutInputKind.Keyboard)
+        {
+            s.RealtimeCompareHotkeyModifiers = trigger.Modifiers;
+            s.RealtimeCompareHotkeyVirtualKey = trigger.VirtualKey;
+            s.RealtimeCompareHotkeyGamepadButton = GamepadShortcutButton.None;
+        }
+        else if (trigger.Kind == ShortcutInputKind.Gamepad)
+        {
+            s.RealtimeCompareHotkeyGamepadButton = trigger.GamepadButton;
+        }
+    }
+
+    private static void ApplyRealtimeHideTrigger(AppSettings s, ShortcutTrigger trigger, string display)
+    {
+        s.RealtimeHideHotkeyInputKind = trigger.Kind;
+        s.RealtimeHideHotkeyDisplay = display;
+        if (trigger.Kind == ShortcutInputKind.Keyboard)
+        {
+            s.RealtimeHideHotkeyModifiers = trigger.Modifiers;
+            s.RealtimeHideHotkeyVirtualKey = trigger.VirtualKey;
+            s.RealtimeHideHotkeyGamepadButton = GamepadShortcutButton.None;
+        }
+        else if (trigger.Kind == ShortcutInputKind.Gamepad)
+        {
+            s.RealtimeHideHotkeyGamepadButton = trigger.GamepadButton;
+        }
+    }
+
     private static void ApplyQuickTranslateTrigger(AppSettings s, ShortcutTrigger trigger, string display)
     {
         s.QuickTranslateHotkeyInputKind = trigger.Kind;
@@ -1366,6 +1579,68 @@ public partial class SettingsPage : UserControl
         }
     }
 
+    /// <summary>
+    /// Puts the stored shortcut in its box, and the administrator warning under the row when the
+    /// shortcut is one that is listened for rather than registered — see the HotkeyElevatedNote
+    /// style for why.
+    /// </summary>
+    /// <remarks>
+    /// A shortcut that is not set reads 未設定 in the secondary colour, with no ✕ to clear it and no
+    /// warning about a combination that is not in use. So does one holding a combination that may
+    /// not be bound — an older version recorded Ctrl+C and Ctrl+V — because it is not registered
+    /// either (<see cref="HotkeyBindings.Resolve"/>).
+    /// </remarks>
+    private static void ShowStoredShortcut(HotkeyField field, AppSettings settings)
+    {
+        var set = (field.IsSet?.Invoke(settings) ?? true) && HotkeyBindings.IsBindable(field.Trigger(settings));
+
+        if (set)
+        {
+            field.Box.Text = field.Display(settings);
+            field.Box.ClearValue(System.Windows.Controls.Control.ForegroundProperty);
+        }
+        else
+        {
+            field.Box.Text = LocalizationService.Get("S.Settings.HotkeyUnset");
+            field.Box.SetResourceReference(System.Windows.Controls.Control.ForegroundProperty, "AppTextSecondary");
+        }
+
+        if (field.ClearButton is { } clear)
+            clear.Visibility = set ? Visibility.Visible : Visibility.Collapsed;
+
+        var trigger = field.Trigger(settings);
+        field.ElevatedNote.Visibility = set && (trigger.IsMouse || trigger.IsKeySequence) && !RunsAsAdministrator
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// Whether this process holds administrator rights, in which case no other program outranks it
+    /// and the listened-for shortcuts hear programs run as administrator too.
+    /// </summary>
+    /// <remarks>
+    /// True both when the user started OverTranslate as administrator and when UAC is off, which
+    /// gives every program an administrator's full rights. With UAC on and an ordinary start the
+    /// token is the filtered one and this is false, even for an account in Administrators.
+    /// Read once: a process's rights do not change while it runs.
+    /// </remarks>
+    private static readonly bool RunsAsAdministrator = ReadRunsAsAdministrator();
+
+    private static bool ReadRunsAsAdministrator()
+    {
+        try
+        {
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            return new System.Security.Principal.WindowsPrincipal(identity)
+                .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+        }
+        catch (Exception)
+        {
+            // Not knowing is no reason to hide a warning that may apply.
+            return false;
+        }
+    }
+
     private void StartRecording(HotkeyField field)
     {
         // Only one at a time: two boxes both asking to be pressed would leave the next key press
@@ -1374,7 +1649,14 @@ public partial class SettingsPage : UserControl
 
         _recording = field;
         field.Box.Text = LocalizationService.Get("S.Settings.HotkeyPromptAnyInput");
+        field.Box.ClearValue(System.Windows.Controls.Control.ForegroundProperty);
+        if (field.ClearButton is { } clear) clear.Visibility = Visibility.Collapsed;
         field.Box.Focus();
+
+        _recordSequences = new KeySequenceDetector(
+            () => 0,
+            key => Keyboard.IsKeyDown(KeyInterop.KeyFromVirtualKey((int)key)));
+        GlobalAuxiliaryHotkeys.Paused = true;
 
         for (int i = 0; i < _recordGamepadButtons.Length; i++)
             _recordGamepadButtons[i] = GamepadInput.TryGetButtons(i, out var buttons) ? buttons : (ushort)0;
@@ -1390,9 +1672,13 @@ public partial class SettingsPage : UserControl
     private void StopRecording()
     {
         _hotkeyGamepadRecordTimer.Stop();
+        _ctrlCCommitTimer.Stop();
+        _pendingCtrlC = null;
+        _recordSequences = null;
+        GlobalAuxiliaryHotkeys.Paused = false;
         if (_recording is not { } field) return;
 
-        field.Box.Text = field.Display(SettingsService.Instance.Current);
+        ShowStoredShortcut(field, SettingsService.Instance.Current);
         _recording = null;
 
         // The box asks to be pressed by being focused, so it has to stop being focused once it has
@@ -1400,6 +1686,61 @@ public partial class SettingsPage : UserControl
         // waiting for one. Only when the focus is still here — the path in from LostFocus runs
         // after the user has already put it somewhere else, and clearing then would take it back.
         if (field.Box.IsKeyboardFocused) Keyboard.ClearFocus();
+    }
+
+    // Set when the click that pressed 可用按鍵 is the same one that closed its panel, so the click
+    // does not open it again straight away. See HotkeyGuidePopup_Closed.
+    private bool _ignoreHotkeyGuideClick;
+
+    private void HotkeyGuideBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_ignoreHotkeyGuideClick) { _ignoreHotkeyGuideClick = false; return; }
+
+        // Measured rather than read off the markup: the panel is as wide as its longest line, which
+        // depends on the language. The frame's padding is shadow room, so the panel's own right
+        // edge is the frame's less that padding.
+        HotkeyGuideFrame.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        HotkeyGuidePopup.HorizontalOffset = HotkeyGuideBtn.ActualWidth
+            - HotkeyGuideFrame.DesiredSize.Width
+            + HotkeyGuideFrame.Padding.Right;
+        HotkeyGuidePopup.IsOpen = !HotkeyGuidePopup.IsOpen;
+    }
+
+    /// <summary>
+    /// Grows the panel out of its button's corner rather than switching it on.
+    /// </summary>
+    /// <remarks>
+    /// Short and without overshoot: it is information appearing, not something the user threw.
+    /// With animations turned off in Windows it simply appears.
+    /// </remarks>
+    private void HotkeyGuidePopup_Opened(object? sender, EventArgs e)
+    {
+        var scale = (ScaleTransform)HotkeyGuidePanel.RenderTransform;
+
+        if (SystemParameters.ClientAreaAnimation)
+        {
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var duration = TimeSpan.FromMilliseconds(160);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.96, 1, duration) { EasingFunction = ease });
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.96, 1, duration) { EasingFunction = ease });
+            HotkeyGuidePanel.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, duration) { EasingFunction = ease });
+        }
+
+        // So Esc reaches the panel: the popup is its own window and has no focus of its own.
+        HotkeyGuidePanel.Focus();
+    }
+
+    private void HotkeyGuidePopup_Closed(object? sender, EventArgs e)
+    {
+        _ignoreHotkeyGuideClick = HotkeyGuideBtn.IsMouseOver && Mouse.LeftButton == MouseButtonState.Pressed;
+    }
+
+    private void HotkeyGuidePanel_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        HotkeyGuidePopup.IsOpen = false;
+        HotkeyGuideBtn.Focus();
+        e.Handled = true;
     }
 
     /// <summary>
@@ -1461,6 +1802,22 @@ public partial class SettingsPage : UserControl
             return;
         }
 
+        // Backspace or Delete on its own clears the shortcut — the keyboard's way to the ✕. Neither
+        // can be a shortcut by itself (HotkeyBindings.IsBindable), so nothing recordable is lost. The
+        // capture row cannot be cleared and just stops recording.
+        if ((key == Key.Back || key == Key.Delete) && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            if (recording.SetEnabled is null) StopRecording();
+            else ClearShortcut(recording);
+            return;
+        }
+
+        if (RecordSequence(key, down: true, e.Timestamp)) return;
+
+        // A held key repeats. Only Ctrl+C has anything left to wait for, and its repeat is not
+        // the second C of Ctrl+C+C — the detector has already said so.
+        if (e.IsRepeat) return;
+
         if (key == Key.LeftCtrl || key == Key.RightCtrl ||
             key == Key.LeftAlt  || key == Key.RightAlt  ||
             key == Key.LeftShift || key == Key.RightShift ||
@@ -1476,19 +1833,96 @@ public partial class SettingsPage : UserControl
         if (vk == 0) return;
 
         var trigger = ShortcutTrigger.Keyboard(mods, vk);
+        var prefix = GlobalHotkey.ModifiersToString(mods);
+        var display = string.IsNullOrEmpty(prefix) ? key.ToString() : $"{prefix}+{key}";
+
+        // Held back before the check below, which refuses Ctrl+C: it is also the start of Ctrl+C+C,
+        // and only if no second C comes is it refused — see CommitPendingCtrlC.
+        if (mods == GlobalHotkey.MOD_CONTROL && key == Key.C)
+        {
+            _pendingCtrlC = (recording, trigger, display);
+            _ctrlCCommitTimer.Stop();
+            _ctrlCCommitTimer.Start();
+            return;
+        }
 
         // A bare key is not merely watched, it is taken from every other application — so only the
         // keys that can afford to be taken are offered. See HotkeyBindings.IsBindable.
         if (!HotkeyBindings.IsBindable(trigger))
         {
-            ShowError(LocalizationService.Get("S.Settings.HotkeyNeedsModifier"));
-            StopRecording();
+            RefuseUnbindable(trigger);
             return;
         }
 
-        var prefix = GlobalHotkey.ModifiersToString(mods);
-        var display = string.IsNullOrEmpty(prefix) ? key.ToString() : $"{prefix}+{key}";
         CommitShortcut(recording, trigger, display);
+    }
+
+    /// <summary>
+    /// Says why a combination cannot be a shortcut and puts the stored one back in the box.
+    /// </summary>
+    /// <remarks>
+    /// Nothing is saved: the shortcut keeps whatever it had, or stays 未設定. Recording ends rather
+    /// than waiting for another try, the same as every other refusal on this page, so the box never
+    /// shows a prompt and an error at once; one click starts it again.
+    ///
+    /// Ctrl+C is most often reached by someone aiming for Ctrl+C+C whose second C came too late, so
+    /// its message says how Ctrl+C+C is pressed rather than only that Ctrl+C is refused.
+    /// </remarks>
+    private void RefuseUnbindable(ShortcutTrigger trigger)
+    {
+        ShowError(LocalizationService.Get(
+            HotkeyBindings.RefusalKey(trigger) ?? "S.Settings.HotkeyNeedsModifier"));
+        StopRecording();
+    }
+
+    private void HotkeyBox_PreviewKeyUp(object sender, KeyEventArgs e)
+    {
+        if (_recording is not { } recording || !ReferenceEquals(recording.Box, sender)) return;
+        e.Handled = true;
+
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        RecordSequence(key, down: false, e.Timestamp);
+    }
+
+    /// <summary>
+    /// Feeds one key to the recording's sequence detector, committing Ctrl twice or Ctrl+C+C if it
+    /// completes one. Returns whether it did.
+    /// </summary>
+    /// <remarks>
+    /// The sequences are shown the way the 可用按鍵說明 panel draws them, not as text to translate:
+    /// key names are the same in every language this application speaks.
+    /// </remarks>
+    private bool RecordSequence(Key key, bool down, int timestamp)
+    {
+        if (_recording is not { } recording || _recordSequences is not { } sequences) return false;
+
+        var vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+        if (vk == 0 || sequences.OnKey(vk, down, unchecked((uint)timestamp)) is not { } hit) return false;
+
+        _ctrlCCommitTimer.Stop();
+        _pendingCtrlC = null;
+
+        // Ctrl+C+C rather than Ctrl+C ×2: the plus says Ctrl stays held, where "×2" reads as Ctrl+C
+        // pressed twice over — and letting go of Ctrl in between is exactly what does not count.
+        // Ctrl+Ctrl follows suit; a key cannot be held twice, so it can only mean pressed twice.
+        var display = hit.Kind == ShortcutInputKind.CtrlCC ? "Ctrl+C+C" : "Ctrl+Ctrl";
+        CommitShortcut(recording, ShortcutTrigger.KeySequence(hit.Kind), display);
+        return true;
+    }
+
+    /// <summary>No second C came: it was Ctrl+C after all, which is refused.</summary>
+    /// <remarks>
+    /// Committing it used to be what this did, and that is how 取詞翻譯 ended up on Ctrl+C and fired
+    /// itself until the desktop's input stopped (2026-11-20). Ctrl+C is refused for every shortcut —
+    /// see <see cref="HotkeyBindings.IsSentByThisApplication"/>.
+    /// </remarks>
+    private void CommitPendingCtrlC()
+    {
+        _ctrlCCommitTimer.Stop();
+        if (_pendingCtrlC is not { } pending || !ReferenceEquals(_recording, pending.Field)) return;
+
+        _pendingCtrlC = null;
+        CommitShortcut(pending.Field, pending.Trigger, pending.Display);
     }
 
     /// <remarks>
@@ -1566,12 +2000,20 @@ public partial class SettingsPage : UserControl
     /// Windows at all, but they go through the same refusal so that one button cannot silently do two
     /// different things.
     ///
-    /// A shortcut that is switched off does not hold its trigger — same rule as
+    /// A shortcut that is not set does not hold its trigger — same rule as
     /// <see cref="HotkeyBindings"/>, so what the page refuses and what actually gets registered
-    /// agree.
+    /// agree. Recording one sets it, and this is the only way back from 未設定, so a combination
+    /// another shortcut holds can never come back on through a side door.
     /// </remarks>
     private void CommitShortcut(HotkeyField recording, ShortcutTrigger trigger, string display)
     {
+        // Every recording path ends here, so this is the one check none of them can miss.
+        if (!HotkeyBindings.IsBindable(trigger))
+        {
+            RefuseUnbindable(trigger);
+            return;
+        }
+
         var settings = SettingsService.Instance.Current;
         var enabled = HotkeyBindings.Resolve(settings)
             .Where(binding => binding.Enabled)
@@ -1591,19 +2033,14 @@ public partial class SettingsPage : UserControl
             return;
         }
 
-        Persist(s => recording.Apply(s, trigger, display));
+        Persist(s =>
+        {
+            recording.Apply(s, trigger, display);
+            recording.SetEnabled?.Invoke(s, true);
+        });
 
         // After the write, so the box picks the new trigger up out of the settings.
         StopRecording();
-
-        // The global hook holds the old trigger until it is rebound.
-        if (System.Windows.Application.Current.MainWindow is MainWindow main)
-            main.ReRegisterHotkey();
-
-        // The nav rail advertises these beside 截圖翻譯 and 取詞翻譯 and is on screen right now, so it
-        // has to be told; nothing else re-reads them until the shell is next shown or activated. The
-        // other shortcuts are advertised nowhere, so there is nothing to refresh.
-        if (recording.AdvertisedInShell && Window.GetWindow(this) is Shell.ShellWindow shell)
-            shell.RefreshHotkeyHints();
+        AfterShortcutChanged(recording);
     }
 }

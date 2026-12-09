@@ -356,6 +356,117 @@ public sealed class MangaModelStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task AFileAddedToTheSameVersion_IsFetched_WithTheRestOfIt()
+    {
+        var earlier = new MangaModelManifest("1", Manifest().Sources, [Manifest().Files[0]]);
+        await Store(earlier, new FakeServer()).DownloadAsync();
+
+        var store = Store(Manifest(), new FakeServer());
+        Assert.Equal(MangaModelState.NotDownloaded, store.State);
+        Assert.False(store.HasOtherVersion);
+
+        store.DiscardIncomplete();
+        Assert.False(Directory.Exists(Path.Combine(_root, "v1")));
+
+        var server = new FakeServer();
+        await Store(Manifest(), server).DownloadAsync();
+
+        Assert.Equal(["https://first.example/v/detector.onnx", "https://first.example/v/vocab.txt"],
+            server.Requests.Select(r => r.Url));
+    }
+
+    [Fact]
+    public async Task AnOlderVersionInFull_IsAnOtherVersion_UntilTheNewOneIsDownloaded()
+    {
+        await Store(Manifest("1"), new FakeServer()).DownloadAsync();
+
+        var newer = Store(Manifest("2"), new FakeServer());
+        Assert.True(newer.HasOtherVersion);
+
+        await newer.DownloadAsync();
+
+        Assert.False(newer.HasOtherVersion);
+    }
+
+    [Fact]
+    public async Task ANewerVersionInFull_IsAnOtherVersion_Too()
+    {
+        await Store(Manifest("3"), new FakeServer()).DownloadAsync();
+
+        Assert.True(Store(Manifest("2"), new FakeServer()).HasOtherVersion);
+    }
+
+    [Fact]
+    public async Task ThisVersionReady_HasNoOtherVersion_EvenWithAnOlderOneLeft()
+    {
+        await Store(Manifest("1"), new FakeServer()).DownloadAsync();
+        CopyFolder(Path.Combine(_root, "v1"), Path.Combine(_root, "v0"));
+        File.WriteAllText(Path.Combine(_root, "v0", "verified.json"),
+            File.ReadAllText(Path.Combine(_root, "v0", "verified.json")).Replace("\"version\":\"1\"", "\"version\":\"0\""));
+
+        var store = Store(Manifest("1"), new FakeServer());
+
+        Assert.Equal(MangaModelState.Ready, store.State);
+        Assert.False(store.HasOtherVersion);
+    }
+
+    [Fact]
+    public void NothingHere_HasNoOtherVersion()
+    {
+        Assert.False(Store(Manifest("2"), new FakeServer()).HasOtherVersion);
+        Assert.False(new MangaModelStore(null, _root).HasOtherVersion);
+    }
+
+    [Theory]
+    [InlineData("no marker")]
+    [InlineData("marker for another version")]
+    [InlineData("truncated file")]
+    [InlineData("missing file")]
+    [InlineData("broken marker")]
+    [InlineData("marker lists no files")]
+    public async Task AnOlderFolderNotInFull_IsNoOtherVersion(string damage)
+    {
+        await Store(Manifest("1"), new FakeServer()).DownloadAsync();
+        var old = Path.Combine(_root, "v1");
+        var marker = Path.Combine(old, "verified.json");
+        switch (damage)
+        {
+            case "no marker": File.Delete(marker); break;
+            case "marker for another version":
+                File.WriteAllText(marker, File.ReadAllText(marker).Replace("\"version\":\"1\"", "\"version\":\"7\""));
+                break;
+            case "truncated file": File.WriteAllBytes(Path.Combine(old, "detector.onnx"), Detector[..10]); break;
+            case "missing file": File.Delete(Path.Combine(old, "vocab.txt")); break;
+            case "broken marker": File.WriteAllText(marker, "{\"version\":"); break;
+            case "marker lists no files": File.WriteAllText(marker, "{\"version\":\"1\",\"files\":[]}"); break;
+        }
+
+        Assert.False(Store(Manifest("2"), new FakeServer()).HasOtherVersion);
+    }
+
+    [Fact]
+    public async Task WhileDownloading_ThereIsNoOtherVersionToTellOf()
+    {
+        await Store(Manifest("1"), new FakeServer()).DownloadAsync();
+        var newer = Store(Manifest("2"), new FakeServer { ["first.example"] = new() { BytesPerTick = 100 } });
+
+        var download = newer.DownloadAsync();
+        Assert.Equal(MangaModelState.Downloading, newer.State);
+        Assert.False(newer.HasOtherVersion);
+
+        newer.CancelDownload();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download);
+        Assert.True(newer.HasOtherVersion);
+    }
+
+    private static void CopyFolder(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var file in Directory.EnumerateFiles(from))
+            File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
+    }
+
+    [Fact]
     public async Task ATruncatedFile_IsNoLongerReady()
     {
         var store = Store(Manifest(), new FakeServer());
@@ -426,9 +537,9 @@ public sealed class MangaModelStoreTests : IDisposable
     {
         var manifest = MangaModelManifest.Parse(File.ReadAllText(MangaModelManifest.ShippedPath));
 
-        foreach (var role in new[] { "detector", "encoder", "decoder-cross", "decoder-step", "vocabulary" })
+        foreach (var role in new[] { "detector", "encoder", "decoder-cross", "decoder-step", "vocabulary", "columns" })
             Assert.NotNull(manifest.File(role));
-        Assert.InRange(manifest.TotalBytes, 300_000_000, 330_000_000);
+        Assert.InRange(manifest.TotalBytes, 340_000_000, 370_000_000);
     }
 
     [Fact]
@@ -436,13 +547,14 @@ public sealed class MangaModelStoreTests : IDisposable
     {
         var manifest = MangaModelManifest.Parse(File.ReadAllText(MangaModelManifest.ShippedPath));
         var detectorRepo = "https://huggingface.co/hon-lu/comic-text-and-bubble-detector-onnx-fp16/resolve/v1/";
-        var ocrRepo = "https://huggingface.co/hon-lu/manga-ocr-base-onnx-fp16/resolve/v1/";
+        var ocrRepo = "https://huggingface.co/hon-lu/manga-ocr-base-CPT-flex-onnx-fp16/resolve/v1/";
+        var columnsRepo = "https://huggingface.co/hon-lu/craft-mlt-25k-onnx-fp16/resolve/v1/";
         var release = $"https://github.com/Hon-Lu/OverTranslate-assets/releases/download/manga-vertical-v{manifest.Version}/";
 
         foreach (var file in manifest.Files)
         {
             var urls = manifest.SourcesOf(file).Select(s => s.Url.AbsoluteUri).ToList();
-            var hub = file.Role == "detector" ? detectorRepo : ocrRepo;
+            var hub = file.Role switch { "detector" => detectorRepo, "columns" => columnsRepo, _ => ocrRepo };
             Assert.Equal([hub + file.Name, release + file.Name], urls);
         }
     }
@@ -483,9 +595,9 @@ public sealed class MangaModelStoreTests : IDisposable
     {
         var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var assets = Environment.GetEnvironmentVariable(AppDataPaths.AssetsOverride) is { Length: > 0 } overridden
-            ? Path.GetFullPath(overridden)
-            : Path.Combine(local, "OverTranslate-assets");
+        // Wherever the person moved them, if they did (see AssetsLocationTests); the default otherwise.
+        var assets = AppDataPaths.ResolveAssetsRoot(
+            SettingsService.Instance.Current.AssetsLocation, Path.Combine(local, "OverTranslate-assets"));
 
         Assert.Equal(assets, AppDataPaths.AssetsRoot);
         Assert.Equal(Path.Combine(assets, "models", "manga-vertical"), MangaModelStore.DefaultRoot);

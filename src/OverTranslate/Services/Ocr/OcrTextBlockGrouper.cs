@@ -43,12 +43,18 @@ internal static class OcrTextBlockGrouper
     /// verdicts and the groups were made of. Null everywhere but the harness, and read by no rule:
     /// a pass with one and a pass without reach the same verdicts on the same input.
     /// </param>
+    /// <param name="edges">
+    /// The live frame the blocks were read from, asked whether a panel's edge runs between two
+    /// boxes on one row before they are joined — see <see cref="PanelEdges"/>. Null where there is
+    /// no frame to ask, which joins exactly as before.
+    /// </param>
     /// <inheritdoc cref="Group(IReadOnlyList{OcrTextBlock}, GroupingProfile, List{NextLineDecision})"/>
     internal static List<OcrTextBlock> Group(
         IReadOnlyList<OcrTextBlock> blocks,
         GroupingProfile profile,
         List<NextLineDecision>? decisions,
-        GroupingTrace? trace)
+        GroupingTrace? trace,
+        PanelEdges? edges = null)
     {
         AssertLayoutGeometryFilled(blocks);
         trace?.RegisterBlocks(blocks);
@@ -63,18 +69,7 @@ internal static class OcrTextBlockGrouper
             return blocks.ToList();
         }
 
-        // The readings printed above the writing, out before anything measures a leading against
-        // them: one sits in the gap between two lines of a paragraph, which is where
-        // NothingLiesBetween looks. After the same-line merge, so that the several readings of one
-        // line the detector framed separately are judged as the one box it hands on.
-        var sameLineMerged = HorizontalRubyLines.Drop(
-            MergeSameLineFragments(blocks, decisions, trace, profile));
-        var sorted = sameLineMerged
-            .OrderBy(block => block.LayoutBounds.Y)
-            .ThenBy(block => block.LayoutBounds.X)
-            .ToList();
-
-        trace?.OrderLines(sorted);
+        var sorted = LinesInReadingOrder(blocks, profile, decisions, trace, edges);
 
         var groups = new List<List<OcrTextBlock>>();
         foreach (var block in sorted)
@@ -89,6 +84,59 @@ internal static class OcrTextBlockGrouper
         trace?.RegisterGroups(groups);
 
         return groups.Select(BuildGroup).ToList();
+    }
+
+    /// <summary>
+    /// 不合併: the lines <see cref="Group(IReadOnlyList{OcrTextBlock}, GroupingProfile, List{NextLineDecision}, GroupingTrace)"/>
+    /// would start from, each one a group of its own — top to bottom, left to right.
+    /// </summary>
+    /// <remarks>
+    /// Pieces of one line are still joined, by the same rules: a sentence the detector framed in two
+    /// is one line, and labels side by side on a row ("HP 100", "MP 50") stay apart exactly as they
+    /// do in 逐項. Only the question of whether a line continues the one above it is not asked.
+    /// </remarks>
+    /// <inheritdoc cref="Group(IReadOnlyList{OcrTextBlock}, GroupingProfile, List{NextLineDecision}, GroupingTrace)"/>
+    internal static List<OcrTextBlock> GroupLines(
+        IReadOnlyList<OcrTextBlock> blocks,
+        GroupingProfile profile,
+        List<NextLineDecision>? decisions = null,
+        GroupingTrace? trace = null,
+        PanelEdges? edges = null)
+    {
+        AssertLayoutGeometryFilled(blocks);
+        trace?.RegisterBlocks(blocks);
+        var lines = blocks.Count <= 1 ? Alone(blocks, trace) : LinesInReadingOrder(blocks, profile, decisions, trace, edges);
+        trace?.RegisterGroups(lines.Select(line => (IReadOnlyList<OcrTextBlock>)[line]).ToList());
+        return lines;
+    }
+
+    // A block of one line or none: nothing to join, and the line as the detector framed it.
+    private static List<OcrTextBlock> Alone(IReadOnlyList<OcrTextBlock> blocks, GroupingTrace? trace)
+    {
+        foreach (var block in blocks)
+            trace?.RegisterLine(block, [block]);
+        trace?.OrderLines(blocks);
+        return blocks.ToList();
+    }
+
+    // The block's lines, pieces on one row joined, top to bottom and then left to right.
+    private static List<OcrTextBlock> LinesInReadingOrder(
+        IReadOnlyList<OcrTextBlock> blocks, GroupingProfile profile,
+        List<NextLineDecision>? decisions, GroupingTrace? trace, PanelEdges? edges)
+    {
+        // The readings printed above the writing, out before anything measures a leading against
+        // them: one sits in the gap between two lines of a paragraph, which is where
+        // NothingLiesBetween looks. After the same-line merge, so that the several readings of one
+        // line the detector framed separately are judged as the one box it hands on.
+        var sameLineMerged = HorizontalRubyLines.Drop(
+            MergeSameLineFragments(blocks, decisions, trace, profile, edges));
+        var sorted = sameLineMerged
+            .OrderBy(block => block.LayoutBounds.Y)
+            .ThenBy(block => block.LayoutBounds.X)
+            .ToList();
+
+        trace?.OrderLines(sorted);
+        return sorted;
     }
 
     /// <summary>
@@ -185,13 +233,13 @@ internal static class OcrTextBlockGrouper
 
     private static List<OcrTextBlock> MergeSameLineFragments(
         IReadOnlyList<OcrTextBlock> blocks, List<NextLineDecision>? decisions, GroupingTrace? trace,
-        GroupingProfile profile)
+        GroupingProfile profile, PanelEdges? edges)
     {
         var rows = BuildVisualRows(blocks);
         var gaps = rows.SelectMany(AdjacentGaps).ToList();
         var threshold = SameLineGapThreshold.Estimate(gaps);
 
-        return rows.SelectMany(row => SplitRowIntoLines(row, threshold.Value, decisions, trace, blocks, profile, rows)).ToList();
+        return rows.SelectMany(row => SplitRowIntoLines(row, threshold.Value, decisions, trace, blocks, profile, rows, edges)).ToList();
     }
 
     /// <summary>
@@ -261,10 +309,7 @@ internal static class OcrTextBlockGrouper
         // stray word to the right of a sentence missing its ending. The word's box is short because
         // the word has no descender, which is a property of the letters, not of whether they belong
         // to the line.
-        var heightRatio = Math.Min(previous.LayoutBounds.Height, current.LayoutBounds.Height) /
-                          Math.Max(previous.LayoutBounds.Height, current.LayoutBounds.Height);
-
-        return heightRatio >= MinimumRowHeightRatio &&
+        return LineMeasure.HeightRatio(previous.LayoutBounds, current.LayoutBounds) >= MinimumRowHeightRatio &&
                VerticalOverlapRate(previous, current) >= MinimumRowVerticalOverlap;
     }
 
@@ -293,7 +338,8 @@ internal static class OcrTextBlockGrouper
     /// </summary>
     private static IEnumerable<OcrTextBlock> SplitRowIntoLines(
         List<OcrTextBlock> row, double threshold, List<NextLineDecision>? decisions, GroupingTrace? trace,
-        IReadOnlyList<OcrTextBlock> blocks, GroupingProfile profile, IReadOnlyList<List<OcrTextBlock>> rows)
+        IReadOnlyList<OcrTextBlock> blocks, GroupingProfile profile, IReadOnlyList<List<OcrTextBlock>> rows,
+        PanelEdges? edges)
     {
         var lines = new List<OcrTextBlock>();
         var line = row[0];
@@ -306,14 +352,20 @@ internal static class OcrTextBlockGrouper
         for (var i = 1; i < row.Count; i++)
         {
             var (joined, rule) = JudgeSameLine(row[i - 1], row[i], threshold);
+            if (joined && profile.RefuseLabelRuns && IsLabelRun(row, i))
+                (joined, rule) = (false, "label run");
             if (!joined && rule == "horizontal gap" &&
-                profile.SolidLineAdvanceWhenWrapped > SolidLineAdvance &&
+                profile.TakesProseEvidence &&
                 HasSpanningProseContinuation(row[i - 1], row[i], blocks))
                 (joined, rule) = (true, "spanning prose continuation");
             if (!joined && rule == "horizontal gap" &&
-                profile.SolidLineAdvanceWhenWrapped > SolidLineAdvance &&
+                profile.TakesProseEvidence &&
                 HasParagraphRowEvidence(row, i, rows, threshold))
                 (joined, rule) = (true, "paragraph row evidence");
+            // Last, over every way of joining: whatever the spacing says, two boxes with a panel's
+            // frame between them belong to two panels.
+            if (joined && edges is not null && edges.Between(row[i - 1], row[i]))
+                (joined, rule) = (false, "panel edge");
             decisions?.Add(SameLineDecision(row[i - 1], row[i], joined, rule, trace));
 
             if (joined)
@@ -342,17 +394,16 @@ internal static class OcrTextBlockGrouper
     {
         var height = (left.LayoutBounds.Height + right.LayoutBounds.Height) / 2;
         if (!SharesVisualRow(left, right) || NormalizedGap(left, right) > 1.2 ||
-            left.LayoutBounds.Width < left.LayoutBounds.Height * 8 ||
-            right.LayoutBounds.Width < right.LayoutBounds.Height * 8)
+            !LineMeasure.Spans(left.LayoutBounds, LineMeasure.WrappedLineMinAspect) ||
+            !LineMeasure.Spans(right.LayoutBounds, LineMeasure.WrappedLineMinAspect))
             return false;
         var row = Rect.Union(left.LayoutBounds, right.LayoutBounds);
         return blocks.Any(next =>
             next.LayoutBounds.Top >= row.Bottom - height * 0.2 &&
-            next.LayoutBounds.Top - row.Top <= height * 1.65 &&
+            next.LayoutBounds.Top - row.Top <= height * SpanningRowMaxAdvance &&
             Math.Abs(next.LayoutBounds.Left - row.Left) <= height * 0.35 &&
             Math.Abs(next.LayoutBounds.Right - row.Right) <= height * 0.75 &&
-            next.LayoutBounds.Height >= height * 0.75 &&
-            next.LayoutBounds.Height <= height * 1.35);
+            LineMeasure.WithinSizeBand(next.LayoutBounds.Height, height));
     }
 
     // Use several original visual rows, not the result of speculative merges. A complete
@@ -366,7 +417,7 @@ internal static class OcrTextBlockGrouper
         if (NormalizedGap(left, right) > 1.5 || !SharesVisualRow(left, right)) return false;
         var bounds = RowBounds(row);
         var height = bounds.Height;
-        if (bounds.Width < height * 12 || row.Any(b => b.LayoutScript != OcrLayoutScript.Latin)) return false;
+        if (!LineMeasure.Spans(bounds, LineMeasure.ParagraphRowMinAspect) || row.Any(b => b.LayoutScript != OcrLayoutScript.Latin)) return false;
         var cut = (left.LayoutBounds.Right + right.LayoutBounds.Left) / 2;
         var supporting = new List<List<OcrTextBlock>>();
         foreach (var other in rows)
@@ -374,23 +425,25 @@ internal static class OcrTextBlockGrouper
             if (ReferenceEquals(row, other)) continue;
             var box = RowBounds(other);
             if (other.Any(b => b.LayoutScript != OcrLayoutScript.Latin) ||
-                box.Height < height * 0.75 || box.Height > height * 1.35 ||
+                !LineMeasure.WithinSizeBand(box.Height, height) ||
                 Math.Abs(box.Top - bounds.Top) < height * 0.5 ||
                 Math.Abs(box.Top - bounds.Top) > height * 2.5 ||
                 Math.Abs(box.Left - bounds.Left) > height * 0.5 ||
                 Math.Abs(box.Right - bounds.Right) > height * 0.75) continue;
             for (var i = 1; i < other.Count; i++)
             {
-                var (joined, _) = JudgeSameLine(other[i - 1], other[i], threshold);
+                // Only a gap says gutter: a neighbour cut for a size break is an icon or a
+                // different face inside that row, not a column edge running down the page.
+                var (joined, rule) = JudgeSameLine(other[i - 1], other[i], threshold);
                 var otherCut = (other[i - 1].LayoutBounds.Right + other[i].LayoutBounds.Left) / 2;
-                if (!joined && Math.Abs(otherCut - cut) <= height) return false;
+                if (!joined && rule == "horizontal gap" && Math.Abs(otherCut - cut) <= height) return false;
             }
             supporting.Add(other);
         }
         if (supporting.Count < 2 || !supporting.Any(r => r.Count == 1)) return false;
         var tops = supporting.Select(RowBounds).Append(bounds).OrderBy(b => b.Top).ToArray();
         for (var i = 1; i < tops.Length; i++)
-            if (tops[i].Top - tops[i - 1].Top > Math.Min(tops[i].Height, tops[i - 1].Height) * 1.45)
+            if (tops[i].Top - tops[i - 1].Top > Math.Min(tops[i].Height, tops[i - 1].Height) * ParagraphRowMaxAdvance)
                 return false;
         return true;
 
@@ -413,10 +466,164 @@ internal static class OcrTextBlockGrouper
 
         // The floor is for text too small for a ratio to mean much. It was 18px, which at the sizes
         // it applied to was itself wide enough to cross a menu.
-        return horizontalGap <= Math.Max(avgHeight * threshold, MinimumRowGapPixels)
-            ? (true, "same row")
-            : (false, "horizontal gap");
+        if (horizontalGap > Math.Max(avgHeight * threshold, MinimumRowGapPixels))
+            return (false, "horizontal gap");
+
+        return IsSizeBreakInRow(previous, current, horizontalGap, avgHeight)
+            ? (false, "different size")
+            : (true, "same row");
     }
+
+    /// <summary>
+    /// Whether two neighbours on one row, a word space or more apart, are set at sizes too
+    /// different to be words of one line.
+    /// </summary>
+    /// <remarks>
+    /// <para>The gap test alone cannot see these, because what sits between them is often an icon
+    /// the detector did not read — a dropdown arrow, a key glyph, a stat symbol — which brings the
+    /// space down to word spacing. A game screen's title beside its explanation (「装備」 over 「装備する
+    /// 武器・ジーンの確認や変更を行います」, 0.57 of its size), two stat values in different
+    /// faces (1159 and 20583, 0.53 to 0.59) and a site's nav entries ("ToolsAbout" beside "Blog",
+    /// 0.52) were all joined into one string.</para>
+    ///
+    /// <para>Only past <see cref="SizeBreakMinGap"/> of a line height. Pieces the detector cut out
+    /// of one cell overlap or touch — "Lvl 100" and its level badge "50", "Rec." and "200", sizes
+    /// 0.41 to 0.76 of each other, all at a gap of 0.10 or less — and they belong together. Across
+    /// the hand-marked captures (the 59 UI ones and the 37 marked earlier) no correct same-row join
+    /// sat both further apart than that and under <see cref="SizeBreakMaxRatio"/>; the nearest, "①
+    /// Lvl 100" beside "M. Lvl 50 Eugen", is 0.98 the size.</para>
+    ///
+    /// <para>Only on the glyph estimates (<see cref="TextSizeBasis.Glyph"/>). Without one on both
+    /// sides the size is read off the boxes, and a box's height jumps from frame to frame — 0.68 to
+    /// 1.00 for one pair on the live path — so a row would join on one frame and break on the next,
+    /// and the overlay would flicker. The cases this is for were all measured on estimates.</para>
+    ///
+    /// <para>Both sides need letters enough to have a size (<see cref="HasSteadySize"/>). A box
+    /// of symbols only — a dash, a bar, a star the detector boxed on its own — has none: it is
+    /// thinner and shorter than the words beside it, so "2019 - 2024" and a nav bar's separators
+    /// would read as size breaks. A Latin word under <see cref="SizeBreakMinGlyphs"/> letters is
+    /// not compared either: its size is estimated from the box and a letter count too small to
+    /// average anything, so "to" beside "session" in a line the detector boxed word by word reads
+    /// as a different size when it is not. A CJK box is square to its characters, so a title of
+    /// two (「装備」) is a size; but as the smaller side, one or two characters are as often a unit
+    /// or a counter word set small beside a number (「円」), so the smaller side needs
+    /// <see cref="SizeBreakMinSmallerCharacters"/>.</para>
+    /// </remarks>
+    private static bool IsSizeBreakInRow(
+        OcrTextBlock previous, OcrTextBlock current, double horizontalGap, double avgHeight)
+    {
+        if (horizontalGap <= avgHeight * SizeBreakMinGap)
+            return false;
+        var ratio = TextSizeRatio(previous, current, out var basis, out var previousSize, out var currentSize);
+        if (ratio >= SizeBreakMaxRatio || basis != TextSizeBasis.Glyph)
+            return false;
+        var previousIsSmaller = previousSize < currentSize;
+        return HasSteadySize(previous, previousIsSmaller) && HasSteadySize(current, !previousIsSmaller);
+    }
+
+    private static bool HasSteadySize(OcrTextBlock line, bool isSmaller) => line.LayoutScript switch
+    {
+        OcrLayoutScript.Unknown => false,
+        OcrLayoutScript.Latin => line.Text.Count(c => !char.IsWhiteSpace(c)) >= SizeBreakMinGlyphs,
+        _ => line.Text.Count(char.IsLetterOrDigit) >= (isSmaller ? SizeBreakMinSmallerCharacters : 1),
+    };
+
+    /// <inheritdoc cref="IsSizeBreakInRow"/>
+    private const double SizeBreakMinGap = 0.15;
+
+    /// <inheritdoc cref="IsSizeBreakInRow"/>
+    private const double SizeBreakMaxRatio = 0.7;
+
+    /// <inheritdoc cref="IsSizeBreakInRow"/>
+    private const int SizeBreakMinGlyphs = 4;
+
+    /// <inheritdoc cref="IsSizeBreakInRow"/>
+    private const int SizeBreakMinSmallerCharacters = 3;
+
+    /// <summary>
+    /// Whether two neighbours the gap test let through are two items of a bar — buttons, tabs, a
+    /// nav menu, a row of figures — rather than two pieces of one line.
+    /// </summary>
+    /// <remarks>
+    /// <para>The gap test cannot tell these apart on its own. Between <see cref="LabelRunMinGap"/>
+    /// and the 0.45 it falls back to, a word space and the space between two items overlap: a game's
+    /// key-hint bar (「決定」 0.39 「もどる」), a site's nav ("Tools" 0.38 "About" 0.38 "Blog") and a
+    /// stats header ("Stamina" 0.31 "Power") were each joined into one string and translated as one
+    /// phrase. What the bar has that a line does not is a third item at the same kind of distance,
+    /// so the pair is only refused when the next box out on either side is also between
+    /// <see cref="LabelRunMinGap"/> and <see cref="LabelRunMaxNeighbourGap"/> line heights away. Two
+    /// pieces alone on a row stay joined whatever the gap: a subtitle split once at a pause
+    /// (「何なんですか？」 0.39 「何なんですか？」, 「絡みに行く相手も」 0.39 "just like a 宇宙人") looks
+    /// exactly like two buttons, and nothing on the row says which it is.</para>
+    ///
+    /// <para>Both sides must look like labels (<see cref="LooksLikeLabel"/>). A key glyph or an
+    /// avatar letter beside its caption ("A" "Announcement", 「③」 「登録リスト」) is one item read in
+    /// two boxes, and is left joined. Prose never counts, because a line the detector boxed word by
+    /// word has word gaps up to 0.38 (see <see cref="SameLineGapThreshold.Fallback"/>) and three or
+    /// more of them in a row.</para>
+    ///
+    /// <para>Measured on the realtime corpus (591 captures), the 226 same-row joins of 不合併 hand-
+    /// marked as 103 unrelated items, 95 harmless (a key and its caption, a message and its time) and
+    /// 28 one line. This refuses 40 of the 103 and none of the others. The 28 sit at gaps of 0.06 or
+    /// less but for the two subtitles above; the misses are pairs alone on their row or under the
+    /// minimum gap.</para>
+    /// </remarks>
+    private static bool IsLabelRun(List<OcrTextBlock> row, int rightIndex)
+    {
+        var left = row[rightIndex - 1];
+        var right = row[rightIndex];
+        if (NormalizedGap(left, right) < LabelRunMinGap || !LooksLikeLabel(left) || !LooksLikeLabel(right))
+            return false;
+
+        return rightIndex >= 2 && IsItemSpacing(NormalizedGap(row[rightIndex - 2], left)) ||
+               rightIndex + 1 < row.Count && IsItemSpacing(NormalizedGap(right, row[rightIndex + 1]));
+
+        static bool IsItemSpacing(double gap) => gap is >= LabelRunMinGap and <= LabelRunMaxNeighbourGap;
+    }
+
+    /// <summary>
+    /// A box at least <see cref="LabelMinAspect"/> as wide as it is high, holding no sentence
+    /// punctuation and no word that starts in lower case.
+    /// </summary>
+    /// <remarks>
+    /// The width keeps out a lone glyph: a key, a button icon, an avatar's initial. The text test
+    /// keeps out prose, which is what a run of word-spaced boxes would otherwise be taken for. Menu
+    /// and button captions are capitalised or not in a cased script at all ("Photo Mode", "U.S.",
+    /// 「セーブデータ削除」); a sentence has lower-case words, or a mark that ends or pauses it. A
+    /// full stop counts only at the end after a lower-case letter, so "Rec. 200" and "U.S." are still
+    /// labels; a comma or semicolon only before a space or the end, so 「各1,800円」 is too.
+    /// </remarks>
+    private static bool LooksLikeLabel(OcrTextBlock block)
+    {
+        if (block.LayoutBounds.Width < block.LayoutBounds.Height * LabelMinAspect)
+            return false;
+
+        var text = block.Text.Trim();
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (SentenceMarks.Contains(c))
+                return false;
+            if (c is ',' or ';' && (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1])))
+                return false;
+            // The first letter of a word, after anything that is not a letter or digit.
+            if (char.IsLower(c) && (i == 0 || !char.IsLetterOrDigit(text[i - 1])))
+                return false;
+        }
+
+        return !(text.Length >= 2 && text[^1] == '.' && char.IsLower(text[^2]));
+    }
+
+    private const string SentenceMarks = "。、，！？!?…「」『』";
+
+    /// <inheritdoc cref="IsLabelRun"/>
+    private const double LabelRunMinGap = 0.3;
+
+    /// <inheritdoc cref="IsLabelRun"/>
+    private const double LabelRunMaxNeighbourGap = 2.0;
+
+    /// <inheritdoc cref="LooksLikeLabel"/>
+    private const double LabelMinAspect = 1.5;
 
     /// <summary>
     /// How close in text size two lines have to be before one can be the other wrapping.
@@ -523,8 +730,102 @@ internal static class OcrTextBlockGrouper
         if (right.Length == 0)
             return left;
 
-        var needsSpace = char.IsAsciiLetterOrDigit(left[^1]) && char.IsAsciiLetterOrDigit(right[0]);
+        var needsSpace = IsSpacedWordCharacter(left[^1]) && IsSpacedWordCharacter(right[0]);
+
+        // A Cyrillic word after punctuation too, where the same cut reads as one run-on word. Only
+        // Cyrillic: nothing has measured what this would do to the Latin text the rule was tuned on.
+        needsSpace |= IsCyrillic(right[0]) && left[^1] is ',' or '.' or '!' or '?' or ':' or ';';
+
         return needsSpace ? $"{left} {right}" : $"{left}{right}";
+    }
+
+    // Accented Latin and Cyrillic beside ASCII, not "every letter": Hangul and kana are letters as
+    // well, and Korean and Japanese fragments are joined without a space on purpose. Accented Latin
+    // only reaches here under the languages that keep it (OcrLanguageRouter.KeepsLatinDiacritics);
+    // every other one has had it folded to the plain letter already.
+    private static bool IsSpacedWordCharacter(char c) =>
+        char.IsAsciiLetterOrDigit(c) || IsCyrillic(c) || IsAccentedLatinLetter(c);
+
+    // Latin-1 Supplement to Latin Extended-B, and Latin Extended Additional; letters only, so × and ÷
+    // in the middle of the first block are not words.
+    private static bool IsAccentedLatinLetter(char c) =>
+        c is >= 'À' and <= 'ɏ' or >= 'Ḁ' and <= 'ỿ' && char.IsLetter(c);
+
+    private static bool IsCyrillic(char c) => c is >= '\u0400' and <= '\u052F';
+
+    /// <summary>
+    /// The lines of one group as one passage: a space where a line breaks, except where a line of a
+    /// script without word spaces runs on into the next.
+    /// </summary>
+    /// <remarks>
+    /// <para>Japanese and Chinese wrap wherever the line runs out, mid-word as often as not, so a space
+    /// at such a break is a gap the original never had. #398: 嫌い。で / もあんたは came out as
+    /// 「で もあんたは」, and the translator read that で on its own. Vertical columns have always been
+    /// joined with nothing (<see cref="VerticalColumnGrouping"/>).</para>
+    ///
+    /// <para>Both sides of the break have to be Han, kana or full-width punctuation. Hangul is left out
+    /// on purpose: Korean sets spaces between words and wraps at them. A line that ends or starts in
+    /// Latin letters or digits keeps its space, as every line did before. Dashes, ellipses and curly
+    /// quotes are set in both kinds of text and take the side of the nearest character that is not
+    /// one.</para>
+    ///
+    /// <para>And the line has to run on: reach the group's right edge, give or take its own height. A
+    /// line that stops short of it ended where the writer ended it (a title over a name, a label over
+    /// its value, one item over the next), and the space is what keeps the two apart for the
+    /// translator.</para>
+    /// </remarks>
+    internal static string JoinLines(IReadOnlyList<OcrTextBlock> lines)
+    {
+        // The detector's boxes, not Bounds: Bounds carries the render normalisation, which differs
+        // with the source language picked, and the same capture has to read the same under each.
+        static Rect Box(OcrTextBlock line) => line.LayoutBounds.IsEmpty || line.LayoutBounds == default
+            ? line.Bounds : line.LayoutBounds;
+
+        var right = lines.Count == 0 ? 0 : lines.Max(line => Box(line).Right);
+        return JoinLines(lines.Select(line => (line.Text, Box(line).Right >= right - Box(line).Height)));
+    }
+
+    /// <param name="lines">Each line's text, and whether it runs on into the next.</param>
+    /// <inheritdoc cref="JoinLines(IReadOnlyList{OcrTextBlock})"/>
+    internal static string JoinLines(IEnumerable<(string Text, bool RunsOn)> lines)
+    {
+        var joined = new System.Text.StringBuilder();
+        var runsOn = false;
+        foreach (var (raw, next) in lines)
+        {
+            var line = raw.Trim();
+            if (line.Length == 0)
+                continue;
+            if (joined.Length > 0 && !(runsOn && BreaksWithoutSpace(joined, line)))
+                joined.Append(' ');
+            joined.Append(line);
+            runsOn = next;
+        }
+
+        return joined.ToString();
+    }
+
+    private static bool BreaksWithoutSpace(System.Text.StringBuilder before, string after)
+    {
+        bool? left = null;
+        for (var i = before.Length - 1; i >= 0 && left is null; i--)
+            left = SetsWithoutSpaces(before[i]);
+        bool? right = null;
+        for (var i = 0; i < after.Length && right is null; i++)
+            right = SetsWithoutSpaces(after[i]);
+
+        // A side of nothing but dashes or dots goes with the other side.
+        return (left ?? right ?? true) && (right ?? left ?? true);
+    }
+
+    // True for a script without word spaces, false for one with them, null for a mark set in both.
+    private static bool? SetsWithoutSpaces(char c)
+    {
+        if (c is '…' or '‥' or '―' or '—' or '“' or '”' or '‘' or '’')
+            return null;
+        return LayoutScriptDetection.IsKana(c) || LayoutScriptDetection.IsHanIdeograph(c) ||
+               c is >= '\u3000' and <= '\u303F' ||  // CJK symbols and punctuation: 、。「」〜
+               c is >= '\uFF00' and <= '\uFFEF';    // full-width forms and half-width kana
     }
 
     /// <summary>
@@ -622,7 +923,8 @@ internal static class OcrTextBlockGrouper
         var avgHeight = (previous.LayoutBounds.Height + current.LayoutBounds.Height) / 2.0;
         var verticalGap = current.LayoutBounds.Y - previous.LayoutBounds.Bottom;
 
-        return verticalGap >= -avgHeight * 0.5 && verticalGap <= Math.Max(avgHeight * 0.8, 10);
+        return verticalGap >= -avgHeight * MaxLineOverlap &&
+               verticalGap <= Math.Max(avgHeight * MaxLineGap, MaxLineGapFloorPixels);
     }
 
     /// <summary>
@@ -859,11 +1161,11 @@ internal static class OcrTextBlockGrouper
         // whether the pair is set solid at all, because that is the only path a profile may relax.
         var sizeRatio = TextSizeRatio(previous, current);
         // A shorter, visibly larger heading above a different-script body.
-        if (profile.SolidLineAdvanceWhenWrapped > SolidLineAdvance &&
+        if (profile.TakesProseEvidence &&
             previous.LayoutScript != current.LayoutScript &&
             previous.LayoutBounds.Width < current.LayoutBounds.Width &&
             previous.LayoutInkHeight is > 0 && current.LayoutInkHeight is > 0 &&
-            current.LayoutInkHeight < previous.LayoutInkHeight * 0.85)
+            current.LayoutInkHeight < previous.LayoutInkHeight * VisibleHeadingInkRatio)
             return (false, "visible heading size");
         if (sizeRatio < Math.Min(MinTextSizeRatio, profile.TightlySetMinTextSizeRatio) && !paragraphFinal)
             return (false, "text size");
@@ -883,7 +1185,7 @@ internal static class OcrTextBlockGrouper
         // than on either edge. Those row-mates are what this really has to keep out; the same-line
         // merge takes most of them first, and this is the backstop for the rest.
         var verticalGap = current.LayoutBounds.Y - (previous.LayoutBounds.Y + previous.LayoutBounds.Height);
-        if (verticalGap < -avgHeight * 0.5 || verticalGap > Math.Max(avgHeight * 0.8, 10))
+        if (verticalGap < -avgHeight * MaxLineOverlap || verticalGap > Math.Max(avgHeight * MaxLineGap, MaxLineGapFloorPixels))
             return (false, "vertical gap");
 
         var japaneseProse = IsJapaneseProseContinuation(previous, current, profile);
@@ -1057,21 +1359,6 @@ internal static class OcrTextBlockGrouper
             : (false, "leading");
     }
 
-    /// <summary>
-    /// Whether a line is long enough that running out of room — and so wrapping — is plausible.
-    /// </summary>
-    /// <remarks>
-    /// <para>Measured in line heights rather than characters so that one number serves every script:
-    /// a CJK line runs about one character per line height, a Latin one about two. So this asks for
-    /// roughly eight CJK characters, or sixteen Latin ones.</para>
-    ///
-    /// <para>Across the 329-image corpus the two populations are far apart: every genuinely wrapped
-    /// sentence reached 16.6 and every stacked label stopped at 6.8, with nothing in between. The
-    /// threshold sits at the low end of that empty band on purpose. Letting a label through costs
-    /// two crowded words in one bubble; keeping a real wrapped sentence apart costs the translator
-    /// half a sentence, which is the far worse failure — it is the whole of #74.</para>
-    /// </remarks>
-    private const double WrappedLineMinAspect = 8.0;
 
     /// <summary>
     /// The most leading a shorter following line can have and still be the end of the paragraph
@@ -1137,7 +1424,7 @@ internal static class OcrTextBlockGrouper
         var avgHeight = (previous.LayoutBounds.Height + current.LayoutBounds.Height) / 2.0;
 
         return LineAdvanceRatio(previous, current) <= SolidBarFor(previous, profile) &&
-               AlignmentDelta(previous, current) <= Math.Max(avgHeight * SetSolidMaxAlignment, 6) &&
+               SharesAnEdge(previous, current) &&
                (IsLongEnoughToHaveWrapped(previous) ||
                 (profile.WaiveLengthTestWhenSetSolid && IsCentredAgainst(previous, current, avgHeight)));
     }
@@ -1150,11 +1437,11 @@ internal static class OcrTextBlockGrouper
     private static bool IsJapaneseProseContinuation(
         OcrTextBlock previous, OcrTextBlock current, GroupingProfile profile)
     {
-        if (profile.SolidLineAdvanceWhenWrapped <= SolidLineAdvance ||
+        if (!profile.TakesProseEvidence ||
             !previous.Text.Any(LayoutScriptDetection.IsKana) ||
             !current.Text.Any(LayoutScriptDetection.IsKana) ||
             !IsLongEnoughToHaveWrapped(previous) ||
-            current.LayoutBounds.Width < current.LayoutBounds.Height * 6 ||
+            !LineMeasure.Spans(current.LayoutBounds, LineMeasure.SubstantialLineMinAspect) ||
             !(EndsWithSentenceTerminator(previous.Text.Trim()) ||
               EndsWithContinuationPunctuation(previous.Text.Trim())))
             return false;
@@ -1169,48 +1456,79 @@ internal static class OcrTextBlockGrouper
             overlap >= Math.Min(a.Width, b.Width) * 0.5;
     }
 
-    // Long, left-aligned body lines can have more leading than compact UI text.
+    /// <summary>
+    /// Whether two long lines sit no further apart than their own column sets lines of their size:
+    /// body text whose leading is looser than <see cref="SolidBarFor"/> allows, judged against the
+    /// column it is in rather than against a constant.
+    /// </summary>
+    /// <remarks>
+    /// <para>Browsers set body text looser than interface text, so a web paragraph can sit at 1.5
+    /// to 1.6 line heights per line where every set-solid figure stops. A constant cannot follow
+    /// that, because the same advance is also what separates a stack of interface labels; the
+    /// column itself can, because a paragraph's lines are the most frequent step down it. So the
+    /// bar is the first quartile of the steps between the lines of this size that share an edge
+    /// with the line above (its column), counting only steps from a line at least
+    /// <see cref="LineMeasure.WrappedLineMinAspect"/> long, with <see cref="ColumnLeadingSlack"/>
+    /// on top. Fewer than <see cref="MinColumnLeadingSamples"/> and the column has no leading to
+    /// read, and the pair is left to the set-solid figures. Reading the whole page instead bought
+    /// nothing on the corpus, and it lets a side column of short labels set at 1.0 pull the bar
+    /// under the body's own leading, or a column of headlines borrow the body's.</para>
+    ///
+    /// <para>Only a line at least <see cref="LineMeasure.ProseLineMinAspect"/> long earns this,
+    /// and that gate is load-bearing. A page of list entries has a pitch too — the list's own —
+    /// and without the gate a settings panel's checkboxes read as one paragraph. Measured on the
+    /// 72 screenshots: lowering the gate to 12 or 8 line heights adds 1 and 3 wrong joins to the
+    /// one-entry-per-line panel; raising it to 25 splits ten web-v3 paragraphs back apart.</para>
+    ///
+    /// <para>This used to be Latin only and to read its column off lines flush left with the line
+    /// above. Neither is needed. Lifting the script gate changed no group across the Japanese and
+    /// Chinese pages of the corpus (region-web-ja, web-v2's zh and ja pages, web-v3); reading the
+    /// alignment on any edge rather than the left one joined a paragraph's short last line back on
+    /// (web-v2 en2, "GPU. See PP-OCRv6 Technical Documentation"). Whatever the column says, it
+    /// still stops at <see cref="LooseProseMaxAdvance"/>: the vertical-gap gate in
+    /// <see cref="JudgeNextLine"/> lets lines of one size through up to 1.8 line heights apart, and
+    /// a stack of long unpunctuated headlines at 1.7 under body set at 1.5 would otherwise read as
+    /// one paragraph. It never crosses a sentence end either:
+    /// <see cref="SentenceContinuationEvidence"/> asks about the full stop first.</para>
+    /// </remarks>
     private static bool IsLooselySetProse(
         OcrTextBlock previous, OcrTextBlock current, GroupingProfile profile,
         IReadOnlyList<OcrTextBlock> lines)
     {
-        if (!(profile.SolidLineAdvanceWhenWrapped > SolidLineAdvance &&
-        previous.LayoutScript == OcrLayoutScript.Latin && current.LayoutScript == OcrLayoutScript.Latin &&
-        previous.LayoutBounds.Width >= previous.LayoutBounds.Height * 20 &&
-        current.LayoutBounds.Width >= current.LayoutBounds.Height * 8 &&
-        Math.Abs(previous.LayoutBounds.Left - current.LayoutBounds.Left) <=
-            Math.Max(3, Math.Min(previous.LayoutBounds.Height, current.LayoutBounds.Height) * 0.2) &&
-        TextSizeRatio(previous, current) >= MinTextSizeRatio &&
-        LineAdvanceRatio(previous, current) <= 1.65))
+        if (!profile.TakesProseEvidence ||
+            !LineMeasure.Spans(previous.LayoutBounds, LineMeasure.ProseLineMinAspect) ||
+            !LineMeasure.Spans(current.LayoutBounds, LineMeasure.WrappedLineMinAspect) ||
+            !SharesAnEdge(previous, current) ||
+            TextSizeRatio(previous, current) < MinTextSizeRatio ||
+            LineAdvanceRatio(previous, current) > LooseProseMaxAdvance)
             return false;
 
-        // Learn the body leading from comparable neighbours in this column. A larger gap
-        // between independent news headlines must not borrow a paragraph's relaxed limit.
-        var column = lines.Where(b => b.LayoutScript == OcrLayoutScript.Latin &&
-            TextSizeRatio(previous, b) >= MinTextSizeRatio &&
-            Math.Abs(b.LayoutBounds.Left - previous.LayoutBounds.Left) <= previous.LayoutBounds.Height * 0.2)
+        var column = lines.Where(b => TextSizeRatio(previous, b) >= MinTextSizeRatio && SharesAnEdge(previous, b))
             .OrderBy(b => b.LayoutBounds.Top).ToArray();
         var advances = new List<double>();
         for (var i = 1; i < column.Length; i++)
         {
             var upper = column[i - 1];
             var lower = column[i];
-            if (upper.LayoutBounds.Width < upper.LayoutBounds.Height * 8 ||
-                LineAdvanceRatio(upper, lower) < 0.8 || LineAdvanceRatio(upper, lower) > 1.8)
+            if (!LineMeasure.Spans(upper.LayoutBounds, LineMeasure.WrappedLineMinAspect) ||
+                LineAdvanceRatio(upper, lower) < ColumnLeadingSampleMin ||
+                LineAdvanceRatio(upper, lower) > ColumnLeadingSampleMax)
                 continue;
             advances.Add(lower.LayoutBounds.Top - upper.LayoutBounds.Top);
         }
-        if (advances.Count < 3) return false;
+        if (advances.Count < MinColumnLeadingSamples)
+            return false;
+
         advances.Sort();
         var typical = advances[(advances.Count - 1) / 4];
-        return current.LayoutBounds.Top - previous.LayoutBounds.Top <= typical * 1.2;
+        return current.LayoutBounds.Top - previous.LayoutBounds.Top <= typical * ColumnLeadingSlack;
     }
 
     // Use the established paragraph, not just an ambiguous isolated pair.
     private static bool IsEstablishedParagraphFinalLine(
         IReadOnlyList<OcrTextBlock> group, OcrTextBlock current, GroupingProfile profile)
     {
-        if (profile.SolidLineAdvanceWhenWrapped <= SolidLineAdvance || group.Count < 3 ||
+        if (!profile.TakesProseEvidence || group.Count < 3 ||
             current.LayoutScript != OcrLayoutScript.Latin)
             return false;
         var text = current.Text.Trim();
@@ -1224,11 +1542,10 @@ internal static class OcrTextBlockGrouper
             current.LayoutBounds.Width > previous.LayoutBounds.Width * 0.5 ||
             Math.Abs(previous.LayoutBounds.Left - current.LayoutBounds.Left) > previous.LayoutBounds.Height * 0.2)
             return false;
-        var heightRatio = Math.Min(previous.LayoutBounds.Height, current.LayoutBounds.Height) /
-            Math.Max(previous.LayoutBounds.Height, current.LayoutBounds.Height);
+        var heightRatio = LineMeasure.HeightRatio(previous.LayoutBounds, current.LayoutBounds);
         var lastAdvance = previous.LayoutBounds.Top - before.LayoutBounds.Top;
         var advance = current.LayoutBounds.Top - previous.LayoutBounds.Top;
-        return heightRatio >= 0.85 && TextSizeRatio(before, previous) >= MinTextSizeRatio &&
+        return heightRatio >= ParagraphFinalHeightRatio && TextSizeRatio(before, previous) >= MinTextSizeRatio &&
             lastAdvance > 0 && advance >= lastAdvance * 0.85 && advance <= lastAdvance * 1.15;
     }
 
@@ -1325,7 +1642,7 @@ internal static class OcrTextBlockGrouper
     /// names as the thing this must keep out.</para>
     ///
     /// <para>What is left to ask them is length, and it is not a new threshold: it is
-    /// <see cref="WrappedLineMinAspect"/>, asked of the two lines added together. A balloon's line
+    /// <see cref="LineMeasure.WrappedLineMinAspect"/>, asked of the two lines added together. A balloon's line
     /// is short because the balloon is narrow, so no single line of one reaches that figure; the
     /// text as a whole does. Measured, the two populations are on opposite sides of it without the
     /// number being chosen to put them there — every pair the comic sets and the subtitle and prose
@@ -1341,7 +1658,8 @@ internal static class OcrTextBlockGrouper
     /// on the other side.</para>
     /// </remarks>
     private static bool WouldHaveWrappedTogether(OcrTextBlock previous, OcrTextBlock current) =>
-        Aspect(previous) + Aspect(current) >= WrappedLineMinAspect;
+        LineMeasure.Aspect(previous.LayoutBounds) + LineMeasure.Aspect(current.LayoutBounds) >=
+        LineMeasure.WrappedLineMinAspect;
 
     /// <summary>
     /// The most leading two lines can have and still read as set solid, one under the other.
@@ -1428,6 +1746,53 @@ internal static class OcrTextBlockGrouper
     private const double SetSolidMaxAlignment = 0.35;
 
     /// <summary>
+    /// Whether two lines share an edge — left or right to within <see cref="SetSolidMaxAlignment"/>,
+    /// or their centre to within <see cref="SetSolidMaxCentreAlignment"/>: the alignment lines set
+    /// one under the other have.
+    /// </summary>
+    /// <remarks>
+    /// <para>The centre is held tighter than the edges, because it is the one a list matches by
+    /// chance. A flush-left list whose entries alternate between two indents — a Hacker News title
+    /// and the "points by" line under it, again and again — has every left edge 1.7 to 2 line heights
+    /// from its neighbour's, but each line's centre lands wherever its length puts it, and some land
+    /// within a third of a line of the next one's. Such pairs were joined as set solid: a "points by"
+    /// line and the next story at 0.29, a "PLAYER" tag over the character row it labels at 0.34, a
+    /// thumbnail's logo over its caption.</para>
+    ///
+    /// <para>Text that is really centred is centred more closely, because a centre is the average of
+    /// two edges and the detector's padding on each side mostly cancels. The comic pages' centred
+    /// speech sits within 0.11 of a line height; the loosest centred pair found anywhere is a
+    /// subtitle box's two lines at 0.17, large type whose boxes were padded unevenly. 0.15 split that
+    /// subtitle, so the limit sits above it: 0.20 and 0.25 score the same on every hand-marked set,
+    /// and the higher keeps the margin. Two HN pairs at 0.16 and 0.17 stay joined — the same 0.17 —
+    /// and are not separable from the subtitle by alignment alone.</para>
+    ///
+    /// <para>Small text has a pixel floor, <see cref="SetSolidMinCentrePixels"/>: at 12 to 14 pixels a
+    /// line's uneven padding alone moves its centre 4 to 5 pixels, more than a quarter of a line.
+    /// It sits under the edges' 6 because the Hacker News pair the limit is for — a "points by"
+    /// line over the next story at 20 pixels — is exactly 6.0 pixels off centre: a floor of 6 joins
+    /// it again, 5.5 and under keeps it apart, and 4, 5 and 5.5 score the same on every
+    /// hand-marked set. 5 covers the small captures and leaves that pair a pixel of margin.</para>
+    /// </remarks>
+    private static bool SharesAnEdge(OcrTextBlock previous, OcrTextBlock current)
+    {
+        var avgHeight = (previous.LayoutBounds.Height + current.LayoutBounds.Height) / 2.0;
+        var edges = Math.Min(
+            Math.Abs(previous.LayoutBounds.Left - current.LayoutBounds.Left),
+            Math.Abs(previous.LayoutBounds.Right - current.LayoutBounds.Right));
+
+        return edges <= Math.Max(avgHeight * SetSolidMaxAlignment, 6) ||
+               Math.Abs(CenterX(previous) - CenterX(current)) <=
+               Math.Max(avgHeight * SetSolidMaxCentreAlignment, SetSolidMinCentrePixels);
+    }
+
+    /// <inheritdoc cref="SharesAnEdge"/>
+    private const double SetSolidMaxCentreAlignment = 0.25;
+
+    /// <inheritdoc cref="SharesAnEdge"/>
+    private const double SetSolidMinCentrePixels = 5;
+
+    /// <summary>
     /// How far the narrower line must sit inside the wider one, in line heights, before the two
     /// count as centred rather than stacked.
     /// </summary>
@@ -1461,12 +1826,53 @@ internal static class OcrTextBlockGrouper
     /// </remarks>
     private const double SetSolidMaxCentringOffset = 0.20;
 
-    private static bool IsLongEnoughToHaveWrapped(OcrTextBlock line) =>
-        Aspect(line) >= WrappedLineMinAspect;
+    // The leading limits below are each the figure their own rule was measured with. Several sit
+    // close together and answer nearly the same question — is this pair inside a paragraph's
+    // leading — but they were named here without being merged: merging them moves verdicts, and
+    // that is a measured change of its own rather than a tidy-up.
 
-    /// <summary>A line's length in its own line heights, which is the unit the length test uses.</summary>
-    private static double Aspect(OcrTextBlock line) =>
-        line.LayoutBounds.Height > 0 ? line.LayoutBounds.Width / line.LayoutBounds.Height : 0;
+    /// <summary>
+    /// How far two lines may overlap and still be one under the other, and how wide the gap between
+    /// them may be, in line heights; with a pixel floor for small text. See <see cref="JudgeNextLine"/>.
+    /// </summary>
+    private const double MaxLineOverlap = 0.5;
+
+    /// <inheritdoc cref="MaxLineOverlap"/>
+    private const double MaxLineGap = 0.8;
+
+    /// <inheritdoc cref="MaxLineOverlap"/>
+    private const double MaxLineGapFloorPixels = 10;
+
+    /// <summary>The furthest a line spanning both halves of a cut row may sit below it, in line heights.</summary>
+    private const double SpanningRowMaxAdvance = 1.65;
+
+    /// <summary>The widest step between the rows that vouch for a cut row being one line of a paragraph.</summary>
+    private const double ParagraphRowMaxAdvance = 1.45;
+
+    /// <summary>The loosest leading a body line may have and still be asked about its column's own.</summary>
+    private const double LooseProseMaxAdvance = 1.65;
+
+    /// <summary>Which steps down a column count as samples of its leading, in line heights.</summary>
+    private const double ColumnLeadingSampleMin = 0.8;
+
+    /// <inheritdoc cref="ColumnLeadingSampleMin"/>
+    private const double ColumnLeadingSampleMax = 1.8;
+
+    /// <summary>How few samples still say what a column's leading is; under this it has none to read.</summary>
+    private const int MinColumnLeadingSamples = 3;
+
+    /// <summary>How far past its column's typical leading a body line may sit and still continue it.</summary>
+    private const double ColumnLeadingSlack = 1.2;
+
+    /// <summary>How much smaller a different-script line's ink may be before the line above is a heading over it.</summary>
+    private const double VisibleHeadingInkRatio = 0.85;
+
+    /// <summary>How close in box height a paragraph's short last line has to be to the line above it.</summary>
+    private const double ParagraphFinalHeightRatio = 0.85;
+
+    /// <inheritdoc cref="LineMeasure.WrappedLineMinAspect"/>
+    private static bool IsLongEnoughToHaveWrapped(OcrTextBlock line) =>
+        LineMeasure.Aspect(line.LayoutBounds) >= LineMeasure.WrappedLineMinAspect;
 
     private static bool HasUnclosedDelimiter(string text) =>
         Count(text, '「') > Count(text, '」') ||
@@ -1573,7 +1979,7 @@ internal static class OcrTextBlockGrouper
         var y = blocks.Min(block => block.Bounds.Y);
         var right = blocks.Max(block => block.Bounds.Right);
         var bottom = blocks.Max(block => block.Bounds.Bottom);
-        var text = string.Join(" ", blocks.Select(block => block.Text.Trim()).Where(text => text.Length > 0));
+        var text = JoinLines(blocks);
 
         // Aggregate the per-line glyph heights (Latin only; null for CJK) so the group's overlay
         // font is sized from the real glyph height, while Bounds remains the full coverage area.

@@ -4,6 +4,9 @@ using OverTranslate.Translation;
 using OverTranslate.Translation.Bing;
 using OverTranslate.Translation.Google;
 using OverTranslate.Translation.Microsoft;
+using OverTranslate.Translation.Tencent;
+using OverTranslate.Translation.Yandex;
+using OverTranslate.Translation.Youdao;
 using OverTranslate.Services;
 using OverTranslate.Services.Ocr;
 using OverTranslate.Services.Providers;
@@ -18,6 +21,49 @@ using OverTranslate.Services.Realtime;
 // character lands in the file as "?" — so a run kept for comparison holds the geometry and none of
 // the text it belongs to, which is the half that says whether a verdict was right.
 Console.OutputEncoding = System.Text.Encoding.UTF8;
+
+// The line-end walk (HorizontalLineEnds) off, or retuned, for any mode: a before/after comparison is
+// the same run with and without this flag.
+if (args.Contains("--ends-nodash"))
+{
+    HorizontalLineEnds.AddDashes = false;
+    args = [.. args.Where(argument => argument != "--ends-nodash")];
+}
+if (args.Contains("--no-ends"))
+{
+    HorizontalLineEnds.Enabled = false;
+    args = [.. args.Where(argument => argument != "--no-ends")];
+}
+// The ―― put back inside a line (HorizontalInnerDashes): off, or traced.
+if (args.Contains("--no-inner-dash"))
+{
+    HorizontalInnerDashes.Enabled = false;
+    args = [.. args.Where(argument => argument != "--no-inner-dash")];
+}
+// The second look at full-size kana (SmallKanaReread, #412) off, for any mode.
+if (args.Contains("--no-small-kana"))
+{
+    SmallKanaReread.Enabled = false;
+    args = [.. args.Where(argument => argument != "--no-small-kana")];
+}
+if (args.Contains("--inner-dash-trace"))
+{
+    HorizontalInnerDashes.Trace = s => Console.WriteLine("        inner-dash " + s);
+    args = [.. args.Where(argument => argument != "--inner-dash-trace")];
+}
+foreach (var (flag, set) in new (string, Action<double>)[]
+{
+    ("--ends-gap", v => HorizontalLineEnds.GapLimit = v),
+    ("--ends-reach", v => HorizontalLineEnds.Reach = v),
+    ("--ends-margin", v => HorizontalLineEnds.Margin = v),
+    ("--ends-solid", v => HorizontalLineEnds.Solid = v),
+})
+{
+    var at = Array.IndexOf(args, flag);
+    if (at < 0 || at + 1 >= args.Length) continue;
+    set(double.Parse(args[at + 1], System.Globalization.CultureInfo.InvariantCulture));
+    args = [.. args.Take(at), .. args.Skip(at + 2)];
+}
 
 if (args.Length > 0 && args[0] == "--panel-layout") return PanelLayoutProbe.Run(args[1..]);
 
@@ -39,14 +85,26 @@ if (args.Length > 0 && args[0] == "--poll-cost")
 if (args.Length > 0 && args[0] == "--repair-cost")
     return RepairCostProbe.Run(args.Skip(1).ToArray());
 
+if (args.Length > 0 && args[0] == "--erase-lab")
+    return EraseLabProbe.Run(args.Skip(1).ToArray());
+
 if (args.Length > 0 && args[0] == "--realtime-repair")
     return RealtimeRepairProbe.Run(args.Skip(1).ToArray());
 
 if (args.Length > 0 && args[0] == "--realtime-row-gaps")
     return await RealtimeRowGapProbe.Run(args.Skip(1).ToArray());
 
+if (args.Length > 0 && args[0] == "--size-measures")
+    return await SizeMeasureProbe.Run(args.Skip(1).ToArray());
+
+if (args.Length > 0 && args[0] == "--size-session")
+    return await SizeMeasureProbe.RunSession(args.Skip(1).ToArray());
+
 if (args.Length > 0 && args[0] == "--dialogue-probe")
     return await DialogueProbe.Run(args.Skip(1).ToArray());
+
+if (args.Length > 0 && args[0] == "--auto-probe")
+    return await AutoModeProbe.Run(args.Skip(1).ToArray());
 
 if (args.Length > 0 && args[0] == "--leading-edge-probe")
     return await LeadingEdgeProbe.Run(args.Skip(1).ToArray());
@@ -62,6 +120,15 @@ if (args.Length > 0 && args[0] == "--ocr-root-probe")
 
 if (args.Length > 0 && args[0] == "--detector-geometry")
     return DetectorGeometryProbe.Run(args.Skip(1).ToArray());
+
+if (args.Length > 0 && args[0] == "--edge-punct")
+    return EdgePunctuationProbe.Run(args.Skip(1).ToArray());
+
+if (args.Length > 0 && args[0] == "--pixel-ja")
+    return await PixelJaProbe.Run(args[1..]);
+
+if (args.Length > 0 && args[0] == "--small-kana")
+    return SmallKanaProbe.Run(args.Skip(1).ToArray());
 
 if (args.Length > 0 && args[0] == "--group-prototype")
     return await GroupingPrototype.Run(args.Skip(1).ToArray());
@@ -109,6 +176,10 @@ if (args.Length == 0)
     Console.Error.WriteLine("                  (realtime detector size, read with and without the screenshot flow's row repair)");
     Console.Error.WriteLine("       OcrHarness --realtime-row-gaps [--panel] <lang> <image.png> [...]");
     Console.Error.WriteLine("                  (realtime-sized rows: the pieces, the gaps, and what the whole row reads as)");
+    Console.Error.WriteLine("       OcrHarness --size-measures [--panel] <lang> <image.png> [...]");
+    Console.Error.WriteLine("                  (TSV: the heights realtime sizes its text from, each frame read at a few 1-3px shifts)");
+    Console.Error.WriteLine("       OcrHarness --size-session [--panel] <lang> <translations.json> <out.png> <image.png> [...]");
+    Console.Error.WriteLine("                  (the frames drawn in turn by one realtime block window, stacked into one picture)");
     Console.Error.WriteLine("       OcrHarness --box-repair-rows <lang> <image.png> [more.png ...]");
     Console.Error.WriteLine("                  (what ChromaticBoxRepair measures on each row, and what it repaired)");
     Console.Error.WriteLine("       OcrHarness --xlate-test   (network translation benchmark, no OCR)");
@@ -191,11 +262,16 @@ args = [.. args.Where(argument => argument != "--trace")];
 // other two are conservative: these sweeps report a group count as a sanity check beside detection
 // numbers, and a sweep run before that change and one run after it must not differ for a reason
 // that has nothing to do with the detector.
+//
+// No prose evidence, for the same reason: before that switch had a name it was read off the leading
+// figure, and with the unrelaxed 1.20 here it was off.
 var harnessGroupingBaseline = new GroupingProfile(
     TightlySetMinTextSizeRatio: 0.88,
     WaiveLengthTestWhenSetSolid: false,
     SolidLineAdvanceWhenWrapped: 1.20,
-    RefuseSpeakerLineStarts: false);
+    RefuseSpeakerLineStarts: false,
+    TakesProseEvidence: false,
+    RefuseLabelRuns: false);
 
 // Which language to read as. It picks the recognition model, and that is not a detail on a Korean
 // dump: the general model carries no Hangul at all, so a Korean frame read as EN comes back as
@@ -274,6 +350,9 @@ if (detectorFlag >= 0)
 
 var http = EngineHttp.CreateClient(TimeSpan.FromSeconds(10));
 
+if (args[0] == "--bilingual") return await BilingualProbe.Run(args[1..], http);
+if (args[0] == "--xlate-source") return await BilingualProbe.TranslateFrom(args[1..], http);
+
 // Translate one line given on the command line. For telling an OCR problem from a translation
 // one: when a word goes missing on screen, this says whether the recogniser dropped it or the
 // translator did.
@@ -286,8 +365,9 @@ if (args[0] == "--xlate-line")
         return 1;
     }
 
-    // All five, named apart. "Google" is three different endpoints and they need not behave
-    // alike, so a limit measured on one says nothing about the others.
+    // All eight, named apart. "Google" is three different endpoints and they need not behave
+    // alike, so a limit measured on one says nothing about the others. Yandex has no Traditional
+    // Chinese and says so.
     //
     // There used to be a --raw that bypassed TranslationRequestChunks. Cutting is now each engine's
     // own business (OverTranslate.Translation.BatchTranslator), so reproducing an endpoint past its
@@ -302,6 +382,9 @@ if (args[0] == "--xlate-line")
                  ("Google RPC   ", new EngineProvider(new GoogleRpcTranslator(http))),
                  ("Google Chrome", new EngineProvider(new GoogleChromeTranslator(http))),
                  ("Bing         ", new EngineProvider(new BingTranslator(http))),
+                 ("Youdao       ", new EngineProvider(new YoudaoTranslator(http))),
+                 ("TranSmart    ", new EngineProvider(new TranSmartTranslator(http))),
+                 ("Yandex       ", new EngineProvider(new YandexTranslator(http))),
              })
     {
         try
@@ -318,7 +401,7 @@ if (args[0] == "--xlate-line")
     return 0;
 }
 
-// Explicit translation-only benchmark of Google2. A failed run is returned directly.
+// Explicit translation-only benchmark of Google Chrome. A failed run is returned directly.
 if (args[0] == "--xlate-test")
 {
     var samples = new List<OcrTextBlock>

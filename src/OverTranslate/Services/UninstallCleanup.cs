@@ -13,6 +13,9 @@ namespace OverTranslate.Services;
 /// them up again, and they are a few kilobytes. The downloads are hundreds of megabytes that nothing
 /// else will ever use.</para>
 ///
+/// <para>The notification registration goes too (<see cref="NotificationIdentityService"/>): it
+/// names an icon inside the folder being removed.</para>
+///
 /// <para>Run from Velopack's before-uninstall hook (see App.Main), which starts this executable with
 /// an argument, waits for it, and ends the process straight after: before WPF, before settings are
 /// loaded, with no window to show anything in. So this does nothing but delete: no UI, no logging,
@@ -27,7 +30,7 @@ internal static class UninstallCleanup
     {
         try
         {
-            RemoveAssets(AppDataPaths.DefaultAssetsRoot);
+            RemoveAssets(AppDataPaths.DefaultAssetsRoot, AppDataPaths.SettingsFile);
         }
         catch
         {
@@ -44,6 +47,34 @@ internal static class UninstallCleanup
         {
             // As above.
         }
+
+        try
+        {
+            var aumid = NotificationIdentityService.CurrentAumid;
+            using var aumids = Registry.CurrentUser.OpenSubKey(NotificationIdentityService.AumidKeyPath, writable: true);
+            if (aumids is not null && !string.IsNullOrEmpty(aumid))
+                NotificationIdentityService.RemoveIfPointsInto(aumids, aumid, InstallRoot(AppContext.BaseDirectory));
+        }
+        catch
+        {
+            // As above.
+        }
+    }
+
+    /// <summary>
+    /// Removes the default assets folder whole, as always, and at a location the person chose only
+    /// the folders the app created there — whatever else they keep beside them is theirs. Where that
+    /// is comes straight from the settings file (<see cref="Assets.SavedAssetsLocation"/>), read here
+    /// before anything else is deleted; when it cannot be read, only the default goes.
+    /// </summary>
+    internal static void RemoveAssets(string defaultRoot, string settingsFile)
+    {
+        var saved = Assets.SavedAssetsLocation.Read(settingsFile);
+        RemoveAssets(defaultRoot);
+        if (saved is null) return;
+        foreach (var chosen in new[] { saved.Path, saved.PendingDelete })
+            if (chosen is not null && !Assets.AssetsPaths.Same(chosen, defaultRoot))
+                Assets.AssetsMover.RemoveAppFolders(chosen);
     }
 
     /// <summary>

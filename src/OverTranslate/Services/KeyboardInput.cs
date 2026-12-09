@@ -60,9 +60,15 @@ internal static class KeyboardInput
     /// <remarks>
     /// The release is in a finally block: a chord left down would be a stuck Ctrl key, which is the
     /// whole keyboard broken for the application underneath rather than one failed translation.
+    ///
+    /// The whole chord runs inside <see cref="SyntheticKeyGuard"/>, so a shortcut bound to the very
+    /// keys being sent cannot fire from them — whoever the caller is, including ones added later.
     /// </remarks>
-    internal static async Task HoldChordAsync(Action press, Func<Task> hold, Action release)
+    internal static async Task HoldChordAsync(
+        Action press, Func<Task> hold, Action release, SyntheticKeyGuard? guard = null)
     {
+        using var sending = (guard ?? SyntheticKeyGuard.Shared).Enter();
+
         press();
         try
         {
@@ -81,6 +87,13 @@ internal static class KeyboardInput
             Log.Debug("SendInput accepted {SentCount} of {RequestedCount} keyboard events", sent, inputs.Length);
     }
 
+    /// <summary>
+    /// Tags every key sent from here, so <see cref="GlobalAuxiliaryHotkeys"/>' keyboard hook can tell
+    /// them from the user's. The Ctrl in a synthesised copy is otherwise indistinguishable from a
+    /// real one, and could complete a Ctrl twice nobody pressed.
+    /// </summary>
+    public static readonly IntPtr InjectedMarker = new(0x4F544B49); // "OTKI"
+
     public static INPUT Key(ushort virtualKey, bool up) => new()
     {
         type = INPUT_KEYBOARD,
@@ -90,6 +103,7 @@ internal static class KeyboardInput
             {
                 wVk = virtualKey,
                 dwFlags = up ? KEYEVENTF_KEYUP : 0,
+                dwExtraInfo = InjectedMarker,
             },
         },
     };

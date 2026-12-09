@@ -14,18 +14,27 @@ internal static class DictionaryLookupPlan
     internal static DictionaryLookupStep? Build(
         TranslationProvider selectedProvider, string sourceLanguage, string targetLanguage)
     {
-        // A provider without dictionary support leaves the optional dictionary panel empty.
+        // A provider without its own dictionary leaves the optional dictionary panel empty.
         // Looking up another provider here would silently send the user's text elsewhere.
-        if (selectedProvider is not (TranslationProvider.GoogleWeb or TranslationProvider.Microsoft or TranslationProvider.Bing))
+        var provider = selectedProvider switch
+        {
+            TranslationProvider.Google or TranslationProvider.Google2 => TranslationProvider.Google,
+            TranslationProvider.Microsoft => TranslationProvider.Microsoft,
+            TranslationProvider.Bing => TranslationProvider.Bing,
+            TranslationProvider.Youdao => TranslationProvider.Youdao,
+            _ => (TranslationProvider?)null,
+        };
+
+        if (provider is null)
             return null;
 
         var convertSource = sourceLanguage.Equals("ZH-HANT", StringComparison.OrdinalIgnoreCase) &&
-            (selectedProvider is TranslationProvider.Microsoft or TranslationProvider.Bing);
+            (provider is TranslationProvider.Microsoft or TranslationProvider.Bing);
         var convertTarget = targetLanguage.Equals("ZH-HANT", StringComparison.OrdinalIgnoreCase) &&
-            (selectedProvider is TranslationProvider.Microsoft or TranslationProvider.Bing);
+            (provider is TranslationProvider.Microsoft or TranslationProvider.Bing);
 
         return new DictionaryLookupStep(
-            selectedProvider,
+            provider.Value,
             convertSource ? "ZH-HANS" : sourceLanguage,
             convertTarget ? "ZH-HANS" : targetLanguage,
             convertSource,

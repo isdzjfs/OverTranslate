@@ -109,6 +109,20 @@ public class GoogleTranslateHtmlProviderTests
     }
 
     [Fact]
+    public async Task Oversized_response_fails_without_sending_again()
+    {
+        using var handler = new OversizedBodyHandler((4 * 1024 * 1024) + 1);
+        using var http = new HttpClient(handler);
+        var provider = new EngineProvider(new GoogleChromeTranslator(http, () => "test-web-client-key"));
+
+        var error = await Assert.ThrowsAsync<TranslationEngineException>(() => provider.TranslateAsync(
+            [new OcrTextBlock("Hello", new System.Windows.Rect())], "EN", "ZH-HANS", ""));
+
+        Assert.Contains("size limit", error.Message);
+        Assert.Equal(1, handler.RequestCount);
+    }
+
+    [Fact]
     public async Task Auto_source_retries_a_mixed_sentence_when_google_leaves_its_long_latin_clause_untranslated()
     {
         const string source = "The suggestion chips of the player's Gemini bottom sheet (总结视频 / 推荐相关内容 / server &#x20;";
@@ -218,6 +232,44 @@ public class GoogleTranslateHtmlProviderTests
             {
                 Content = new StringContent(response, Encoding.UTF8, "application/json")
             };
+        }
+    }
+
+    private sealed class OversizedBodyHandler(int totalBytes) : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new RepeatedByteStream(totalBytes))
+            });
+        }
+    }
+
+    private sealed class RepeatedByteStream(int remaining) : Stream
+    {
+        private int _remaining = remaining;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_remaining <= 0) return ValueTask.FromResult(0);
+            var take = Math.Min(buffer.Length, _remaining);
+            buffer.Span[..take].Fill((byte)'a');
+            _remaining -= take;
+            return ValueTask.FromResult(take);
         }
     }
 

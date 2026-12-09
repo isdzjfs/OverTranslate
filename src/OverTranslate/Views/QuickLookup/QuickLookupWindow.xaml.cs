@@ -134,8 +134,11 @@ public partial class QuickLookupWindow : Window
     /// <summary>True once the closing animation has started, so nothing restarts it.</summary>
     private bool _closing;
 
-    /// <summary>Monotonic id, so a slow translation cannot overwrite the result of a newer one.</summary>
-    private int _seq;
+    /// <summary>
+    /// So a slow translation cannot overwrite the result of a newer one, and stops running once it no
+    /// longer can — see <see cref="LatestRequest"/>.
+    /// </summary>
+    private readonly LatestRequest _request = new();
 
     /// <summary>
     /// The language the engine said the original was in, or empty.
@@ -209,9 +212,14 @@ public partial class QuickLookupWindow : Window
     /// popup they pinned must not quietly take that back.
     /// </para>
     /// </param>
-    public static async Task SummonAsync(bool pinned = false)
+    /// <param name="copiedSince">
+    /// Set when the shortcut was Ctrl+C+C, whose first Ctrl+C already copied the selection — see
+    /// <see cref="SelectedTextReader.ReadAsync"/>.
+    /// </param>
+    public static async Task SummonAsync(bool pinned = false, uint? copiedSince = null)
     {
-        var selection = await SelectedTextReader.ReadAsync();
+        var selection = await SelectedTextReader.ReadAsync(
+            SourceTextLimit.MaxLength, SettingsService.Instance.Current.QuickLookup.MultilineInput, copiedSince);
 
         if (_current is { _closing: false } open)
         {
@@ -317,6 +325,8 @@ public partial class QuickLookupWindow : Window
     private QuickLookupWindow()
     {
         InitializeComponent();
+        SourceTextBox.MaxLength = SourceTextLimit.MaxLength;
+        TranslatedText.SizeChanged += TranslatedText_SizeChanged;
         _resultsCollapsed = SettingsService.Instance.Current.QuickLookup.ResultsCollapsed;
 
         _debounce = new DispatcherTimer { Interval = DebounceDelay };
@@ -338,7 +348,8 @@ public partial class QuickLookupWindow : Window
         _suppressAuto = true;
         LocalizationService.BindLocalizedItems(SrcLangBox, LanguageData.SourceLanguages);
         LocalizationService.BindLocalizedItems(TgtLangBox, LanguageData.TargetLanguages);
-        LocalizationService.BindLocalizedItems(ProviderBox, LanguageData.Providers);
+        // The provider box is filled by LoadSharedPreferences: what it lists depends on what is
+        // selected, which is read there.
 
         // Off the target languages, both of them: each end of the bilingual pair has to be somewhere
         // a translation can land, so 自動 is not on offer the way it is for a source picker.
@@ -354,6 +365,8 @@ public partial class QuickLookupWindow : Window
         ProviderBox.SelectionChanged += ProviderBox_SelectionChanged;
         AutoCopyToggle.Checked       += AutoCopyToggle_Toggled;
         AutoCopyToggle.Unchecked     += AutoCopyToggle_Toggled;
+        MultilineInputToggle.Checked   += MultilineInputToggle_Toggled;
+        MultilineInputToggle.Unchecked += MultilineInputToggle_Toggled;
         BilingualToggle.Checked      += BilingualToggle_Toggled;
         BilingualToggle.Unchecked    += BilingualToggle_Toggled;
 
@@ -394,6 +407,7 @@ public partial class QuickLookupWindow : Window
         // Composed in code from the shortcut and the interface language, so DynamicResource cannot
         // reach them — see LocalizationService.LanguageChanged.
         LocalizationService.LanguageChanged += OnLanguageChanged;
+        SettingsService.Instance.ProviderVisibilityChanged += OnProviderVisibilityChanged;
 
         Loaded += (_, _) =>
         {
@@ -434,7 +448,7 @@ public partial class QuickLookupWindow : Window
         _suppressAuto = false;
 
         _detectedLang = "";
-        _seq++;
+        _request.Supersede();
 
         // New text, so the direction the header is reading out belongs to the old text.
         ForgetBilingualDirection();
@@ -833,6 +847,13 @@ public partial class QuickLookupWindow : Window
 
         if (e.Key is not (Key.Enter or Key.Return)) return;
 
+        // With 多行輸入 the box takes more than one line, and Shift+Enter is how one is started —
+        // the chat-box convention, which leaves Enter doing what it always did here.
+        if (SourceTextBox.AcceptsReturn
+            && SourceTextBox.IsKeyboardFocused
+            && Keyboard.Modifiers == ModifierKeys.Shift)
+            return;
+
         // Enter translates what is in the box now, rather than waiting out the debounce.
         e.Handled = true;
         _debounce.Stop();
@@ -956,8 +977,10 @@ public partial class QuickLookupWindow : Window
     /// A single-line TextBox keeps a pasted text only up to its first line break, so text copied by
     /// hand across lines lost everything after the first (#274). It is folded onto one line the way
     /// a carried-in selection is — see <see cref="SelectedTextReader.Sanitize"/> for why the breaks
-    /// do not belong to the sentence — but not capped, see <see cref="SelectedTextReader.Fold"/>.
-    /// Text without a line break is pasted as it came.
+    /// do not belong to the sentence — and the box's MaxLength cuts it at
+    /// <see cref="SourceTextLimit.MaxLength"/>.
+    /// Text without a line break is pasted as it came. With 多行輸入 the lines are kept, tidied the
+    /// way a carried-in selection is — see <see cref="SelectedTextReader.KeepLines"/>.
     /// </remarks>
     private void SourceTextBox_Pasting(object sender, DataObjectPastingEventArgs e)
     {
@@ -965,7 +988,9 @@ public partial class QuickLookupWindow : Window
             || pasted.IndexOfAny(['\r', '\n']) < 0)
             return;
 
-        var folded = SelectedTextReader.Fold(pasted);
+        var folded = SettingsService.Instance.Current.QuickLookup.MultilineInput
+            ? SelectedTextReader.KeepLines(pasted)
+            : SelectedTextReader.Fold(pasted);
         if (folded.Length == 0)
         {
             e.CancelCommand();
@@ -985,7 +1010,7 @@ public partial class QuickLookupWindow : Window
         ClearDictionaryResult();
         if (string.IsNullOrWhiteSpace(SourceTextBox.Text))
         {
-            _seq++;
+            _request.Supersede();
             _detectedLang = "";
 
             // An empty box has no language, so the header goes back to saying it will work one out.
@@ -999,8 +1024,8 @@ public partial class QuickLookupWindow : Window
     }
 
     /// <remarks>
-    /// Uses the chosen engine, as 文字翻譯 does. A failed request is handled by this popup;
-    /// it never silently sends the selected text to another translation service.
+    /// Translates using the selected engine only and surfaces failures or untranslated blocks
+    /// directly without silently copying or falling back to another provider.
     /// </remarks>
     private async Task TranslateNowAsync()
     {
@@ -1031,40 +1056,47 @@ public partial class QuickLookupWindow : Window
             return;
         }
 
-        var seq = ++_seq;
+        var (seq, token) = _request.Start();
         SetTranslationLoading(true);
         ShowStatus(LocalizationService.Get("S.Translation.Translating"), isError: false);
 
         try
         {
-            var (results, detected) = await AppServices.Translation.TranslateAsync(
-                [new OcrTextBlock(text, new Rect())], srcLang, tgtLang, settings.ApiKey);
+            List<TranslatedBlock> results;
+            string? detected;
 
-            if (seq != _seq) return;
-
-            // The characters were only ever a guess, and the engine has now said what the text
-            // actually was. Where the two disagree about which way this should have gone, the round
-            // trip is spent again rather than showing the answer to the wrong question — the result
-            // has not been put on screen yet, so nothing flickers; the spinner simply runs longer.
-            if (bilingual && !results.Any(block => block.Untranslated))
+            if (bilingual)
             {
-                var corrected = CorrectedBilingualTarget(detected, tgtLang);
-                if (corrected is not null)
-                {
-                    tgtLang = corrected;
-                    (results, detected) = await AppServices.Translation.TranslateAsync(
-                        [new OcrTextBlock(text, new Rect())], srcLang, tgtLang, settings.ApiKey);
+                // The characters were only ever a guess, and the engine has its own say about what
+                // the text was — see BilingualTranslation for how the two are settled. Any extra
+                // round trip happens before the result is put on screen, so nothing flickers; the
+                // spinner simply runs longer.
+                var answer = await BilingualTranslation.TranslateAsync(text, Pair,
+                    (source, target) => AppServices.Translation.TranslateAsync(
+                        [new OcrTextBlock(text, new Rect())], BilingualTranslation.SourceCode(source), target,
+                        settings.ApiKey, cancellationToken: token));
 
-                    if (seq != _seq) return;
-                }
+                if (!_request.IsCurrent(seq)) return;
+
+                (results, detected, tgtLang) = (answer.Blocks, answer.DetectedLang, answer.Target);
+                SetBilingualSource(answer.Source);
+            }
+            else
+            {
+                (results, detected) = await AppServices.Translation.TranslateAsync(
+                    [new OcrTextBlock(text, new Rect())], srcLang, tgtLang, settings.ApiKey,
+                    cancellationToken: token);
+
+                if (!_request.IsCurrent(seq)) return;
             }
 
             SetTranslationLoading(false);
             _detectedLang = detected ?? "";
+            _translatedTextLanguage = tgtLang;
             TranslatedText.Text = results.FirstOrDefault()?.TranslatedText ?? "";
+            StyleTranslatedText();
             if (results.Any(block => block.Untranslated))
             {
-                ShowResult();
                 ShowStatus(LocalizationService.Get("S.Error.NotTranslated"), isError: true);
                 return;
             }
@@ -1075,25 +1107,33 @@ public partial class QuickLookupWindow : Window
             ShowResult();
 
             var dictionarySource = LanguageData.IsAutomaticSource(srcLang) ? _detectedLang : srcLang;
-            await LoadDictionaryAsync(seq, text, dictionarySource, tgtLang, settings.Provider);
+
+            // Where the engine named a language outside the pair and the characters had placed the
+            // text inside it, the characters are the better answer — 「вода」 looked up as Macedonian
+            // finds nothing (#339).
+            if (bilingual && !Pair.Includes(_detectedLang) && Pair.Includes(_bilingualSource))
+                dictionarySource = LanguageData.MapTargetToSourceCode(_bilingualSource!) ?? dictionarySource;
+
+            await LoadDictionaryAsync(seq, token, text, dictionarySource, tgtLang, settings.Provider);
         }
         catch (Exception ex)
         {
-            if (seq != _seq) return;
+            if (!_request.IsCurrent(seq)) return;
 
             SetTranslationLoading(false);
             Log.Warn(ex, "取詞翻譯 could not translate");
             TranslatedText.Text = "";
+            StyleTranslatedText();
             ShowStatus(
                 LocalizationService.Format(
                     "S.Translation.ProviderUnavailable",
-                    LanguageData.GetProviderDisplay(settings.Provider), ex.Message),
+                    ex.Message),
                 isError: true);
         }
     }
 
     private async Task LoadDictionaryAsync(
-        int seq, string text, string sourceLang, string targetLang, TranslationProvider provider)
+        int seq, CancellationToken token, string text, string sourceLang, string targetLang, TranslationProvider provider)
     {
         if (sourceLang.Length == 0 || !DictionaryLookupEligibility.IsEligible(text)) return;
 
@@ -1105,8 +1145,8 @@ public partial class QuickLookupWindow : Window
         try
         {
             var result = await AppServices.Translation.LookupDictionaryAsync(
-                text, sourceLang, targetLang, engine: provider);
-            if (seq != _seq) return;
+                text, sourceLang, targetLang, token, engine: provider);
+            if (!_request.IsCurrent(seq)) return;
 
             DictionaryLoadingBar.Visibility = Visibility.Collapsed;
             DictionaryView.Show(result);
@@ -1119,7 +1159,7 @@ public partial class QuickLookupWindow : Window
         {
             // Keep the fast primary answer even when the optional rich endpoint fails.
             Log.Debug(ex, "取詞翻譯 dictionary lookup did not complete");
-            if (seq == _seq)
+            if (_request.IsCurrent(seq))
             {
                 DictionaryLoadingBar.Visibility = Visibility.Collapsed;
                 DictionaryView.ShowMessage("S.Dictionary.Unavailable");
@@ -1154,11 +1194,10 @@ public partial class QuickLookupWindow : Window
 
         SettingsPanel.Visibility = Visibility.Collapsed;
         RenderResultPresentation();
-        // Both belong to a translation rather than to the panel, so neither is on screen while the
-        // status line is still saying 翻譯中.
+        // The actions belong to a translation rather than to the panel, so they are not on screen
+        // while the status line is still saying 翻譯中.
         var hasResult = TranslatedText.Text.Length > 0;
         ActionRow.Visibility = hasResult ? Visibility.Visible : Visibility.Collapsed;
-        TgtTtsBtn.Visibility = hasResult ? Visibility.Visible : Visibility.Collapsed;
 
         // After ActionRow, which the note's own visibility is measured against.
         RenderSourceTtsAvailability();
@@ -1181,11 +1220,116 @@ public partial class QuickLookupWindow : Window
         ShowResult();
     }
 
+    /// <summary>How the full result's translation is set, by how many lines it runs to at full size.</summary>
+    /// <remarks>
+    /// <para>24px is for a word or a sentence, read at a glance; a paragraph at that size is a wall
+    /// the eye has to climb. Lines rather than characters decide it, because a CJK character takes
+    /// about twice the width of a Latin letter and a count would shrink one script too early and the
+    /// other too late.</para>
+    ///
+    /// <para>Steps rather than a continuous scale, because the popup re-translates as the user types:
+    /// a size that followed the length would breathe on every keystroke. The floor is still a size
+    /// above the compact view's 14, which is what keeps the expanded view the one to read in. The
+    /// weight stays semibold throughout, as the compact view's does at its smaller size.</para>
+    /// </remarks>
+    internal static (double Size, double LineHeight) TranslatedTextStyle(int fullSizeLines) =>
+        fullSizeLines switch
+        {
+            <= 3 => (24, 32),
+            <= 6 => (19, 27),
+            _ => (16, 24),
+        };
+
+    private readonly Layout.WrappedTextMeasure _wrappedMeasure = new();
+    private double _translatedTextStyledWidth = -1;
+    private string? _translatedTextStyledFor;
+
+    // The language TranslatedText is in — the target it was asked for, which under 雙語互譯 is
+    // whichever of the pair the text resolved to. Only a Persian one is ever set right to left.
+    private string? _translatedTextLanguage;
+
+    private void TranslatedText_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.WidthChanged) StyleTranslatedText();
+    }
+
+    /// <summary>
+    /// Counts the lines the translation would take at full size, in the width it actually has, and
+    /// sets the step that count calls for — see <see cref="TranslatedTextStyle"/>.
+    /// </summary>
+    private void StyleTranslatedText()
+    {
+        var text = TranslatedText.Text;
+
+        // First, because the line count below is measured in it: a Persian translation is set right
+        // to left and starts at the panel's right edge — see Layout.TextDirection.
+        TranslatedText.FlowDirection = Layout.TextDirection.Of(text, _translatedTextLanguage);
+
+        var width = TranslatedText.ActualWidth;
+        if (width <= 0) return;   // Not laid out yet; SizeChanged brings it back once it is.
+        if (text == _translatedTextStyledFor && Math.Abs(width - _translatedTextStyledWidth) < 0.5) return;
+
+        _translatedTextStyledFor = text;
+        _translatedTextStyledWidth = width;
+
+        var (fullSize, fullLineHeight) = TranslatedTextStyle(0);
+        var lines = 0;
+        if (text.Length > 0)
+        {
+            // Measured the way the TextBlock breaks it, not by FormattedText — see WrappedTextMeasure.
+            var measured = _wrappedMeasure.Measure(
+                text,
+                new Typeface(TranslatedText.FontFamily, TranslatedText.FontStyle, TranslatedText.FontWeight, TranslatedText.FontStretch),
+                fullSize,
+                width,
+                fullLineHeight,
+                TranslatedText.FlowDirection);
+            lines = (int)Math.Round(measured.Height / fullLineHeight);
+        }
+
+        var (size, lineHeight) = TranslatedTextStyle(lines);
+        TranslatedText.FontSize = size;
+        TranslatedText.LineHeight = lineHeight;
+    }
+
+    /// <summary>
+    /// The compact panel's side margins, plus the speech button's width and the gap before it.
+    /// </summary>
+    private const double CompactTtsRoom = 18 + 18 + 30 + 8;
+
+    private void CompactResultPanel_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        FitCompactTranslation();
+
+    /// <remarks>The viewport narrows when the scroll bar appears, without the control resizing.</remarks>
+    private void CompactResultPanel_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.ViewportWidthChange != 0) FitCompactTranslation();
+    }
+
+    /// <summary>
+    /// Lets the compact translation widen until the button beside it reaches the row's end.
+    /// </summary>
+    /// <remarks>
+    /// A horizontal panel offers its children unlimited width, so without a limit the text would
+    /// never wrap; a fixed one either stops it short of the edge or pushes the button off it. The
+    /// limit is the width the row actually has, less the button's room.
+    /// </remarks>
+    private void FitCompactTranslation()
+    {
+        var width = CompactResultPanel.ViewportWidth;
+        if (width > CompactTtsRoom) CompactTranslatedText.MaxWidth = width - CompactTtsRoom;
+    }
+
     private void RenderCompactCompletion()
     {
         CompactStatusText.Text = "";
         CompactStatusText.Visibility = Visibility.Collapsed;
         CompactTranslatedText.Text = TranslatedText.Text;
+        // The whole row turns round for a Persian translation, as the expanded view's text does: the
+        // text starts at the right edge and the speaker follows its end, on its left. The button
+        // keeps its own direction in the markup, so its glyph is not mirrored with it.
+        CompactTranslationRow.FlowDirection = TranslatedText.FlowDirection;
+        CompactTranslatedText.FlowDirection = TranslatedText.FlowDirection;
         CompactTranslationRow.Margin = new Thickness(0);
         CompactTranslatedText.Visibility = TranslatedText.Text.Length > 0
             ? Visibility.Visible
@@ -1237,7 +1381,7 @@ public partial class QuickLookupWindow : Window
         // written in two scripts, so only a pair that shares one can still be waiting on an engine
         // that is never going to say.
         var openAiAutomatic =
-            SettingsService.Instance.Current.Provider == TranslationProvider.OpenAI &&
+            SettingsService.Instance.Current.Provider is TranslationProvider.OpenAI or TranslationProvider.LocalAI &&
             (BilingualToggle.IsChecked == true
                 ? _bilingualSource is null
                 : LanguageData.IsAutomaticSource(SrcLangBox.SelectedValue as string));
@@ -1282,7 +1426,7 @@ public partial class QuickLookupWindow : Window
         catch (Exception ex)
         {
             Log.Warn(ex, "取詞翻譯 could not read the text aloud");
-            ShowStatus(LocalizationService.Format("S.Translation.SpeakFailed", ex.Message), isError: true);
+            ShowStatus(LocalizationService.Format("S.Translation.SpeakFailed", TtsService.FailureText(ex, language)), isError: true);
         }
     }
 
@@ -1296,7 +1440,7 @@ public partial class QuickLookupWindow : Window
 
     private void RenderTtsGlyphs()
     {
-        TgtTtsBtn.Content = ReferenceEquals(_ttsActiveBtn, TgtTtsBtn)
+        TgtTtsGlyph.Text = ReferenceEquals(_ttsActiveBtn, TgtTtsBtn)
             ? Controls.TtsGlyphs.Stop
             : Controls.TtsGlyphs.Speak;
 
@@ -1322,7 +1466,7 @@ public partial class QuickLookupWindow : Window
 
         try
         {
-            Clipboard.SetText(TranslatedText.Text);
+            ClipboardWriter.SetText(TranslatedText.Text);
         }
         catch (Exception ex)
         {
@@ -1490,13 +1634,39 @@ public partial class QuickLookupWindow : Window
 
         SrcLangBox.SelectedValue = LanguageData.GetValidSourceCode(settings.SourceLanguage);
         TgtLangBox.SelectedValue = LanguageData.GetValidTargetCode(settings.TargetLanguage);
-        ProviderBox.SelectedValue = settings.Provider;
-        if (ProviderBox.SelectedValue is null) ProviderBox.SelectedIndex = 0;
+        // Rebuilt rather than only re-selected: the shared choice may have moved, in another window,
+        // to a service this list was built without — or away from a hidden one it was built with.
+        BindProviderBox(settings.Provider);
         AutoCopyToggle.IsChecked = settings.QuickLookup.AutoCopyTranslation;
+        MultilineInputToggle.IsChecked = settings.QuickLookup.MultilineInput;
+        ApplyLineMode(settings.QuickLookup.MultilineInput);
 
         BilingualToggle.IsChecked = settings.QuickLookup.BilingualEnabled;
         LoadBilingualPair();
         RenderBilingualMode();
+    }
+
+    /// <summary>
+    /// Fills the provider box with the services on offer plus <paramref name="selected"/>, and
+    /// selects it. Callers hold <see cref="_suppressAuto"/>, so the selection is not saved or
+    /// translated under as if the user had made it.
+    /// </summary>
+    private void BindProviderBox(TranslationProvider selected)
+    {
+        OverTranslate.Controls.ProviderPicker.Bind(
+            ProviderBox, ProviderVisibility.MenuItems(SettingsService.Instance.Current, selected));
+        ProviderBox.SelectedValue = selected;
+        if (ProviderBox.SelectedValue is null) ProviderBox.SelectedIndex = 0;
+    }
+
+    /// <summary>The settings page changed which services are offered; this popup may be open.</summary>
+    private void OnProviderVisibilityChanged(object? sender, EventArgs e)
+    {
+        var wasSuppressed = _suppressAuto;
+        _suppressAuto = true;
+        BindProviderBox(ProviderBox.SelectedValue as TranslationProvider?
+            ?? SettingsService.Instance.Current.Provider);
+        _suppressAuto = wasSuppressed;
     }
 
     private void AutoCopyToggle_Toggled(object sender, RoutedEventArgs e)
@@ -1506,6 +1676,34 @@ public partial class QuickLookupWindow : Window
         SettingsService.Instance.Current.QuickLookup.AutoCopyTranslation =
             AutoCopyToggle.IsChecked == true;
         SettingsService.Instance.Save();
+    }
+
+    private void MultilineInputToggle_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressAuto) return;
+
+        var multiline = MultilineInputToggle.IsChecked == true;
+        SettingsService.Instance.Current.QuickLookup.MultilineInput = multiline;
+        SettingsService.Instance.Save();
+        ApplyLineMode(multiline);
+
+        // A single-line box shows a text only up to its first break, so turning this off folds what
+        // is already there rather than hiding the rest of it. The breaks folded away on the way in
+        // are not there to put back the other way; the next selection brings them.
+        if (!multiline && SourceTextBox.Text.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            var folded = SelectedTextReader.Fold(SourceTextBox.Text);
+            SourceTextBox.Text = folded;
+            SourceTextBox.CaretIndex = folded.Length;
+        }
+    }
+
+    /// <summary>
+    /// Gives the box the shape 多行輸入 asks for: one line, or up to five that Shift+Enter adds to.
+    /// </summary>
+    private void ApplyLineMode(bool multiline)
+    {
+        SourceTextBox.Style = (Style)FindResource(multiline ? "SourceMultiLine" : "SourceSingleLine");
     }
 
     // ══════════════════════════ 雙語互譯 ══════════════════════════
@@ -1585,22 +1783,14 @@ public partial class QuickLookupWindow : Window
             : LocalizationService.Format(
                 "S.QuickLookup.BilingualStatusPair",
                 LanguageData.GetTargetDisplayName(_bilingualSource),
-                LanguageData.GetTargetDisplayName(TargetOppositeOf(_bilingualSource)));
+                LanguageData.GetTargetDisplayName(Pair.TargetFor(_bilingualSource)));
 
         BilingualStatusBtn.ToolTip =
             LocalizationService.Format("S.QuickLookup.BilingualStatusTip", first, second);
     }
 
-    /// <summary>Which of the pair a text in <paramref name="source"/> is translated into.</summary>
-    /// <remarks>
-    /// The whole of what 雙語互譯 decides, in one line. The second language is the answer only for
-    /// text already in the first; everything else — including the languages the pair does not
-    /// mention at all — goes to the first, which is what makes it the first.
-    /// </remarks>
-    private string TargetOppositeOf(string source) =>
-        string.Equals(source, _bilingualFirst, StringComparison.OrdinalIgnoreCase)
-            ? _bilingualSecond
-            : _bilingualFirst;
+    /// <summary>The pair as this window currently holds it — see <see cref="BilingualPair"/>.</summary>
+    private BilingualPair Pair => new(_bilingualFirst, _bilingualSecond);
 
     /// <summary>Records which of the two languages the text turned out to be in.</summary>
     /// <remarks>
@@ -1629,60 +1819,7 @@ public partial class QuickLookupWindow : Window
         SetBilingualSource(
             BilingualDirection.ResolveSource(text, _bilingualFirst, _bilingualSecond));
 
-        return _bilingualSource is null
-            ? _bilingualFirst
-            : TargetOppositeOf(_bilingualSource);
-    }
-
-    /// <summary>
-    /// What the translation should have been asked for, once the engine has said what the text was.
-    /// </summary>
-    /// <returns>
-    /// The language to ask again in, or null when the guess already stands — which is the ordinary
-    /// case, and the whole reason the characters are consulted first.
-    /// </returns>
-    /// <remarks>
-    /// An OpenAI-compatible server reports nothing here and this does nothing, leaving the guess in
-    /// place. For a pair written in two scripts that guess was never in doubt; for one written in
-    /// the same script it means the mode stays on the first language, which is what the settings
-    /// panel says happens to anything it cannot place.
-    /// </remarks>
-    private string? CorrectedBilingualTarget(string? detected, string sentTarget)
-    {
-        if (string.IsNullOrEmpty(detected)) return null;
-
-        var key = LanguageKey(detected);
-        var isFirst = LanguageKey(_bilingualFirst) == key;
-        var isSecond = LanguageKey(_bilingualSecond) == key;
-
-        // 繁體 and 簡體 are both 「ZH」 to every engine that reports one, so on that pair this
-        // answer cannot separate what OpenCC already separated from the characters. It stands aside
-        // rather than overwriting a better answer with a coarser one.
-        if (isFirst && isSecond) return null;
-
-        var source = isFirst ? _bilingualFirst
-                   : isSecond ? _bilingualSecond
-                   : LanguageData.MapSourceToTargetCode(detected);
-
-        if (source is not null) SetBilingualSource(source);
-
-        var wanted = isFirst ? _bilingualSecond : _bilingualFirst;
-        return wanted.Equals(sentTarget, StringComparison.OrdinalIgnoreCase) ? null : wanted;
-    }
-
-    /// <summary>
-    /// A language code reduced to the language it names, so the pair and the engine can be compared.
-    /// </summary>
-    /// <remarks>
-    /// The pair is stored in target codes (EN-US, PT-BR) and an engine reports source codes (EN,
-    /// PT), so neither side can be matched against the other as written. 繁體 and 簡體 both fold to
-    /// ZH deliberately: an engine saying 「Chinese」 has not said which, and pretending otherwise is
-    /// how this would come to re-translate 中文 into 中文.
-    /// </remarks>
-    private static string LanguageKey(string code)
-    {
-        var upper = code.ToUpperInvariant();
-        return upper.StartsWith("ZH", StringComparison.Ordinal) ? "ZH" : upper.Split('-')[0];
+        return Pair.TargetFor(_bilingualSource);
     }
 
     /// <remarks>
@@ -1696,20 +1833,8 @@ public partial class QuickLookupWindow : Window
     private void LoadBilingualPair()
     {
         var quickLookup = SettingsService.Instance.Current.QuickLookup;
-        var first  = LanguageData.GetValidTargetCode(quickLookup.BilingualFirstLanguage);
-        var second = LanguageData.GetValidTargetCode(quickLookup.BilingualSecondLanguage);
-
-        // One language twice is a pair that translates nothing into itself. The pickers cannot
-        // produce it — see ApplyBilingualPick — so it can only come from a hand-edited settings
-        // file, and the second slot is the one to move: the first is also the fallback, and
-        // redirecting that would change what every lookup does rather than just this pair.
-        if (string.Equals(first, second, StringComparison.OrdinalIgnoreCase))
-        {
-            second = string.Equals(first, QuickLookupSettings.DefaultSecondLanguage,
-                                   StringComparison.OrdinalIgnoreCase)
-                ? QuickLookupSettings.DefaultFirstLanguage
-                : QuickLookupSettings.DefaultSecondLanguage;
-        }
+        var (first, second) = BilingualPair.Load(
+            quickLookup.BilingualFirstLanguage, quickLookup.BilingualSecondLanguage);
 
         SetBilingualPair(first, second);
     }
@@ -1732,18 +1857,7 @@ public partial class QuickLookupWindow : Window
     {
         if (string.IsNullOrEmpty(picked)) return;
 
-        var first  = firstSlot ? picked : _bilingualFirst;
-        var second = firstSlot ? _bilingualSecond : picked;
-
-        // Picking the language the other slot is already holding is how the pair gets turned around.
-        // There is no reading of 「英文 ⇄ 英文」 that translates anything, and the one thing the user
-        // can have meant is that the language they just displaced goes to the other side — which is
-        // also the only way to change which of the two is the fallback.
-        if (string.Equals(first, second, StringComparison.OrdinalIgnoreCase))
-        {
-            if (firstSlot) second = _bilingualFirst;
-            else           first  = _bilingualSecond;
-        }
+        var (first, second) = Pair.Pick(picked, firstSlot);
 
         SetBilingualPair(first, second);
 
@@ -1845,12 +1959,15 @@ public partial class QuickLookupWindow : Window
 
             // Shown flipped now rather than left saying the old thing until the round trip lands.
             // Translating a translation back gives the text it came from, so this already is the
-            // answer; waiting for the engine to agree would just read as lag.
+            // answer; waiting for the engine to agree would just read as lag. In the language the
+            // original was in, which is the target from here on.
+            _translatedTextLanguage = srcVal.Length > 0 ? LanguageData.MapSourceToTargetCode(srcVal) : null;
             TranslatedText.Text = wasOriginal;
+            StyleTranslatedText();
         }
 
         // Anything already in flight was asked under the old pair and would overwrite both.
-        _seq++;
+        _request.Supersede();
 
         // Target → source. ZH-HANT has to stay traditional rather than collapse to ZH, which is what
         // the mapping is for.
@@ -1882,8 +1999,7 @@ public partial class QuickLookupWindow : Window
     {
         if (_suppressAuto || ProviderBox.SelectedValue is not TranslationProvider provider) return;
 
-        SettingsService.Instance.Current.Provider = provider;
-        SettingsService.Instance.Save();
+        SettingsService.Instance.UpdateProvider(provider);
 
         // The engine's answer belongs to the engine that gave it, and the new one may not answer at
         // all — see RenderSourceTtsAvailability.
@@ -1911,6 +2027,7 @@ public partial class QuickLookupWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _debounce.Stop();
+        _request.Supersede();
         _copiedHold.Stop();
         _foregroundWatch.Stop();
         _tts.Dispose();
@@ -1918,6 +2035,7 @@ public partial class QuickLookupWindow : Window
         // Static and outliving every window, so a handler left attached keeps this one alive for as
         // long as the application runs.
         LocalizationService.LanguageChanged -= OnLanguageChanged;
+        SettingsService.Instance.ProviderVisibilityChanged -= OnProviderVisibilityChanged;
 
         if (ReferenceEquals(_current, this)) _current = null;
         base.OnClosed(e);

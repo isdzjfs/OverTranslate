@@ -134,19 +134,119 @@ public class OverlayTextFittingTests
         Assert.True(unchanged.FontSize > 40, $"font {unchanged.FontSize:0.##}");
     }
 
-    private readonly record struct DrawnLine(bool Wrapped, double FontSize, double BandHeight);
+    /// <summary>
+    /// Simplified Chinese is set Normal rather than SemiBold, and the band is built from a measurement
+    /// at that same weight. A line mixing Latin into it is used because a Han character is one em
+    /// whatever its weight and could not tell the two apart, while YaHei's Bold Latin runs wider: a
+    /// single line wider than its source gets a band that hugs what was measured, so a measurement
+    /// at the other weight would leave the band visibly wider or narrower than the text drawn in it.
+    /// </summary>
+    [Fact]
+    public void A_simplified_chinese_line_is_measured_and_drawn_at_the_same_weight()
+    {
+        var drawn = Draw(
+            Line("Hello", "Hello world, 你好 OverTranslate", new Rect(20, 15, 60, 34)),
+            target: "ZH-HANS");
+
+        Assert.False(drawn.Wrapped);
+        Assert.Equal(FontWeights.Normal, drawn.Weight);
+        Assert.True(
+            Math.Abs(drawn.InnerWidth - drawn.LaidOutWidth) <= 0.5,
+            $"band holds {drawn.InnerWidth:0.##}px, the drawn line is {drawn.LaidOutWidth:0.##}px");
+    }
+
+    // ═══════════ Right to left (#372) ═══════════
+
+    private const string PersianRunOn =
+        "خب، پس از این به بعد همان‌طور که قبلاً درباره‌اش صحبت کردیم، کارها را یکی‌یکی و با حوصله انجام " +
+        "می‌دهیم تا چیزی از قلم نیفتد و وقت هیچ‌کس هم هدر نرود. اگر نظری داری، هر وقت خواستی بگو تا با هم " +
+        "درباره‌اش صحبت کنیم؛ اگر مشکلی نیست، همین حالا شروع می‌کنیم و نسخهٔ 2.1 را با کلید F5 ذخیره می‌کنیم.";
+
+    [Fact]
+    public void A_persian_line_is_set_right_to_left()
+    {
+        var drawn = Draw(Line("そうだね", "حق با توست.", new Rect(20, 15, 300, 34)), target: "FA");
+
+        Assert.False(drawn.Wrapped);
+        Assert.Equal(FlowDirection.RightToLeft, drawn.Direction);
+    }
+
+    /// <summary>
+    /// Wrapped, a Persian paragraph keeps the alignment a wrapped line always has, which a
+    /// TextBlock set right to left mirrors onto the right edge — and its box still holds it all,
+    /// measured in the direction it is drawn in.
+    /// </summary>
+    [Fact]
+    public void A_wrapped_persian_paragraph_starts_its_lines_at_the_right_and_is_drawn_whole()
+    {
+        var drawn = Draw(Line("うん、じゃあ次はね", PersianRunOn, new Rect(20, 15, 600, 34)), target: "FA");
+
+        Assert.True(drawn.Wrapped);
+        Assert.Equal(FlowDirection.RightToLeft, drawn.Direction);
+        Assert.Equal(TextAlignment.Left, drawn.Alignment);
+    }
+
+    /// <summary>
+    /// What came back untranslated — a name, a product — is English, and set as English: right to
+    /// left, 「Steam!」 would read 「!Steam」.
+    /// </summary>
+    [Fact]
+    public void An_untranslated_english_line_under_a_persian_target_stays_left_to_right()
+    {
+        var drawn = Draw(Line("Steam!", "Steam!", new Rect(20, 15, 300, 34)), target: "FA");
+
+        Assert.Equal(FlowDirection.LeftToRight, drawn.Direction);
+    }
+
+    /// <summary>
+    /// Under any target but Persian the text is not looked at: Persian letters in a translation into
+    /// Chinese leave it set left to right, drawn and measured exactly as before #372.
+    /// </summary>
+    [Fact]
+    public void Persian_letters_under_another_target_stay_left_to_right()
+    {
+        var drawn = Draw(Line("Thanks, سلام!", "謝謝，سلام！", new Rect(20, 15, 300, 34)), target: "ZH-HANT");
+
+        Assert.Equal(FlowDirection.LeftToRight, drawn.Direction);
+    }
+
+    /// <summary>
+    /// A comment on a tilted card starts at the card's margin. For a translation read right to left
+    /// that is the right-hand one.
+    /// </summary>
+    [Fact]
+    public void A_persian_line_on_a_tilted_card_starts_at_the_cards_right_margin()
+    {
+        var tilted = new TranslatedBlock(
+            "I THINK THAT GUY'S A PLAYER TOO.",
+            "فکر کنم آن پسر هم یک بازیکن است.",
+            new Rect(100, 50, 322, 211),
+            RenderGlyphHeight: 173) { FontGlyphHeight = 17.8, Tilt = TiltedCard() };
+
+        var drawn = Draw(tilted, new System.Drawing.Rectangle(0, 0, 650, 400), target: "FA");
+
+        Assert.Equal(FlowDirection.RightToLeft, drawn.Direction);
+        Assert.Equal(System.Windows.HorizontalAlignment.Right, drawn.Placement);
+    }
+
+    private readonly record struct DrawnLine(
+        bool Wrapped, double FontSize, double BandHeight,
+        FontWeight Weight = default, double InnerWidth = 0, double LaidOutWidth = 0,
+        FlowDirection Direction = FlowDirection.LeftToRight, TextAlignment Alignment = TextAlignment.Left,
+        System.Windows.HorizontalAlignment Placement = System.Windows.HorizontalAlignment.Stretch);
 
     /// <summary>
     /// Builds the block window for real, checks the box it produced against the text put inside it,
     /// and returns what the calling test is specifically about.
     /// </summary>
-    private static DrawnLine Draw(TranslatedBlock line, System.Drawing.Rectangle? block = null) =>
+    private static DrawnLine Draw(
+        TranslatedBlock line, System.Drawing.Rectangle? block = null, string target = "ZH-TW") =>
         OnStaThread(() =>
         {
             // 進階選項 are both off here, so nothing in this window asks for the picture underneath;
             // these tests are about the box the text lands in, not about what is behind it.
             var window = new RealtimeBlockWindow(
-                0, block ?? SubtitleBlock, _ => null, "JA", "ZH-TW",
+                0, block ?? SubtitleBlock, _ => null, "JA", target,
                 RealtimeSubtitleColors.DefaultText,
                 RealtimeSubtitleColors.DefaultScrim,
                 RealtimeSubtitleColors.DefaultScrimOpacity);
@@ -172,7 +272,7 @@ public class OverlayTextFittingTests
             var laidOut = new FormattedText(
                 text.Text,
                 CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight,
+                text.FlowDirection,
                 new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
                 text.FontSize,
                 Brushes.Black,
@@ -197,8 +297,14 @@ public class OverlayTextFittingTests
                     $"one line needs {laidOut.Height:0.##}px of height, box gives {innerHeight:0.##}px");
             }
 
-            return new DrawnLine(wrapped, text.FontSize, container.Height);
+            return new DrawnLine(
+                wrapped, text.FontSize, container.Height, text.FontWeight, innerWidth, laidOut.Width,
+                text.FlowDirection, text.TextAlignment, text.HorizontalAlignment);
         });
+
+    /// <summary>A card turned 12°, one line long, round the middle of the block's source.</summary>
+    private static Services.Ocr.TiltedText TiltedCard() =>
+        new(12, false, new Point(261, 155), new Rect(100, 140, 322, 30), []);
 
     private static TranslatedBlock Line(
         string original, string translated, Rect bounds, IReadOnlyList<Rect>? sourceLines = null) =>

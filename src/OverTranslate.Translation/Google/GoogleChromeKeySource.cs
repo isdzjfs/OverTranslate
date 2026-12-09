@@ -19,7 +19,7 @@ namespace OverTranslate.Translation.Google;
 ///
 /// <para>Both scripts are minified and undocumented, which is why this is only asked when there is
 /// no key or the one there was is refused, and why a failure here is an ordinary engine failure
-/// that the caller displays directly.</para>
+/// that the option's backups answer for.</para>
 /// </remarks>
 internal static partial class GoogleChromeKeySource
 {

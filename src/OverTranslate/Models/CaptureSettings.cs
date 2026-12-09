@@ -8,17 +8,6 @@ namespace OverTranslate.Models;
 public class CaptureSettings
 {
     /// <summary>
-    /// An image-only engine selected for screenshots. Null follows the shared text provider.
-    /// </summary>
-    public TranslationProvider? ImageProvider { get; set; }
-
-    /// <summary>A stable, installation-local identity for Youdao's screenshot endpoint.</summary>
-    public string YoudaoDeviceId { get; set; } = Guid.NewGuid().ToString("N")[..17];
-
-    public TranslationProvider GetProvider(TranslationProvider sharedProvider) =>
-        ImageProvider == TranslationProvider.Youdao ? TranslationProvider.Youdao : sharedProvider;
-
-    /// <summary>
     /// System font family used for translated text drawn over a screenshot. Empty keeps the
     /// application's default font stack for the target language.
     /// </summary>
@@ -48,7 +37,7 @@ public class CaptureSettings
 
     /// <summary>
     /// Whether the capture toolbar grows its footer saying which model will read the selection.
-    /// On by default; set from the toolbar's 顯示更多 menu.
+    /// On by default; set from the toolbar's 設定 menu.
     /// </summary>
     /// <remarks>
     /// The capture toolbar's alone. The line under the source picker on the realtime page is always
@@ -56,6 +45,55 @@ public class CaptureSettings
     /// over what is being read.
     /// </remarks>
     public bool ShowModelHint { get; set; } = true;
+
+    /// <summary>
+    /// Whether 截圖 ends the capture once the picture is on the clipboard. Off by default; set from
+    /// the toolbar's 設定 menu (#323).
+    /// </summary>
+    /// <remarks>
+    /// <para>For someone who captures to paste the picture somewhere, for whom 截圖 then Esc is two
+    /// steps every time. Off by default because the other habit is just as common: copy the picture,
+    /// then go on reading the translation it came with.</para>
+    ///
+    /// <para>A setting rather than a key held while clicking. A modifier on the button would do the
+    /// same and nobody would ever find it; a switch in the menu beside 儲存截圖 is where the other
+    /// things that happen after a copy are already decided.</para>
+    /// </remarks>
+    public bool CloseAfterCopy { get; set; } = false;
+
+    /// <summary>
+    /// Whether Ctrl+C, once a selection is drawn, does what pressing 截圖 does. Off by default, and a
+    /// settings file written before it existed reads as off; set from the toolbar's 設定 menu (#445).
+    /// </summary>
+    /// <remarks>
+    /// <para>For someone who uses the capture as a screenshot tool, for whom the last step of every
+    /// capture was moving the pointer to the camera. Off by default for the reasons #323 left it out:
+    /// on a bar that copies both a picture and text, Ctrl+C meaning the picture is a choice only the
+    /// user can make, and with 截圖後自動關閉 on, a stray one ends the capture.</para>
+    ///
+    /// <para>Exactly the button, nothing of its own: 儲存截圖 and 截圖後自動關閉 follow it, and while
+    /// the button cannot be pressed neither can this. See <see cref="Services.CaptureCopyKey"/>.</para>
+    /// </remarks>
+    public bool CopyOnCtrlC { get; set; } = false;
+
+    /// <summary>
+    /// Whether a capture leaves out the groups with nothing in them to translate — numbers, stat
+    /// abbreviations, symbols — as realtime translation's 過濾數字與縮寫 does. Off by default, and a
+    /// settings file written before it existed reads as off; set from the toolbar's 設定 menu.
+    /// </summary>
+    /// <remarks>
+    /// Off by default where every realtime preset has it on: a capture is framed on purpose and read
+    /// once, and is seldom where anyone needs it. See <see cref="Services.CaptureFilteredTranslation"/> for what it does.
+    /// </remarks>
+    public bool FilterNumbersAndAbbreviations { get; set; } = false;
+
+    /// <summary>Whether 偵錯輔助 in the 設定 menu was left unfolded.</summary>
+    /// <remarks>
+    /// Folded by default: the boxes are for reporting a problem, and unfolded they took half the
+    /// menu from everyone who never does. Remembered so that whoever is reporting one is not folding
+    /// it open again on every capture.
+    /// </remarks>
+    public bool DebugAssistExpanded { get; set; } = false;
 
     /// <summary>How the 標記 tools were last set up.</summary>
     /// <remarks>
@@ -91,4 +129,28 @@ public class CaptureAnnotationSettings
 
     /// <summary>What 形狀 gives when pressed. Anything but one of the three shapes reads as Rectangle.</summary>
     public AnnotationTool Shape { get; set; } = AnnotationTool.Rectangle;
+
+    /// <summary>The 文字 size in physical pixels of the capture, which is what the panel shows (#362).</summary>
+    /// <remarks>
+    /// A number of pixels rather than a slider position like the widths, because the user types it
+    /// and reads it back. One outside <see cref="MinTextSize"/>..<see cref="MaxTextSize"/> is put back
+    /// inside by the panel.
+    /// </remarks>
+    public int TextSize { get; set; } = DefaultTextSize;
+
+    public bool TextBold { get; set; } = false;
+
+    public bool TextItalic { get; set; } = false;
+
+    public bool TextUnderline { get; set; } = false;
+
+    public bool TextStrikethrough { get; set; } = false;
+
+    public const int DefaultTextSize = 24;
+
+    /// <summary>Below this, CJK glyphs are a smudge.</summary>
+    public const int MinTextSize = 8;
+
+    /// <summary>A quarter of a 4K screen's height; at 1080p one line is already half the screen.</summary>
+    public const int MaxTextSize = 500;
 }

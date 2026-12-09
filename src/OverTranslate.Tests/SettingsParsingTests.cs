@@ -13,17 +13,34 @@ namespace OverTranslate.Tests;
 // and hotkey. These tests pin the rule that only the unreadable field pays.
 public class SettingsParsingTests
 {
-    [Theory]
-    [InlineData("Google", TranslationProvider.Google)]
-    [InlineData("Google2", TranslationProvider.Google2)]
-    [InlineData("GoogleChrome", TranslationProvider.Google)]
-    [InlineData("GoogleWeb", TranslationProvider.GoogleWeb)]
-    public void SavedGoogleChoices_KeepTheirConcreteEndpoint(string saved, TranslationProvider expected)
+    // 「Google 翻譯 (RPC)」 is no longer an option of its own; whoever picked it gets 「(標準)」, the
+    // option it became part of — the same translations, not the default engine.
+    [Fact]
+    public void RetiredGoogleRpcChoice_IsReadAsTheStandardGoogleOption()
     {
-        var settings = SettingsService.Parse($"{{\"Provider\":\"{saved}\",\"Realtime\":{{\"Provider\":\"{saved}\"}}}}");
-        Assert.Equal(expected, settings.Provider);
-        Assert.Equal(expected, settings.Realtime.Provider);
-        Assert.Contains(LanguageData.Providers, item => item.Provider == expected);
+        var settings = SettingsService.Parse("""{"Provider":"Google2","Realtime":{"Provider":"Google2"}}""");
+
+        Assert.Equal(TranslationProvider.Google, settings.Provider);
+        Assert.Equal(TranslationProvider.Google, settings.Realtime.Provider);
+        Assert.DoesNotContain(LanguageData.Providers, item => item.Provider == TranslationProvider.Google2);
+    }
+
+    [Fact]
+    public void YoudaoAndTranSmart_AreReadBackByName()
+    {
+        var settings = SettingsService.Parse("""{"Provider":"Youdao","Realtime":{"Provider":"TranSmart"}}""");
+
+        Assert.Equal(TranslationProvider.Youdao, settings.Provider);
+        Assert.Equal(TranslationProvider.TranSmart, settings.Realtime.Provider);
+    }
+
+    [Fact]
+    public void Yandex_IsReadBackByName()
+    {
+        var settings = SettingsService.Parse("""{"Provider":"Yandex","Realtime":{"Provider":"Yandex"}}""");
+
+        Assert.Equal(TranslationProvider.Yandex, settings.Provider);
+        Assert.Equal(TranslationProvider.Yandex, settings.Realtime.Provider);
     }
 
     [Fact]
@@ -301,68 +318,328 @@ public class SettingsParsingTests
         Assert.Equal("secret", settings.ApiKey);
     }
 
-    /// <summary>
-    /// A settings file written before the edit layer remembered its trays opens the way it behaved.
-    /// </summary>
-    /// <remarks>
-    /// The two values were hard-coded at the draw site until they moved here, so the defaults are
-    /// not a fresh opinion — they are the behaviour every existing file already has, and a file that
-    /// has never said otherwise has to keep getting it.
-    /// </remarks>
+    /// <summary>A settings file that has never said draws its blocks on 標準, written across, and has no modes of its own.</summary>
     [Fact]
-    public void ASettingsFileWithoutBlockDefaults_DrawsBlocksTheWayTheDrawSiteUsedTo()
+    public void ASettingsFileWithoutBlockDefaults_DrawsBlocksOnStandard()
     {
         var settings = SettingsService.Parse("{}");
 
-        Assert.Equal(RealtimeBlockMode.Subtitle, settings.Realtime.BlockMode);
+        Assert.Equal(RealtimePresets.StandardId, settings.Realtime.NewBlockProfile);
         Assert.Equal(RealtimeTextOrientation.Horizontal, settings.Realtime.TextOrientation);
-        Assert.Equal(RealtimeBlockMode.Subtitle, new RealtimeSettings().BlockMode);
+        Assert.Empty(settings.Realtime.Profiles);
+        Assert.Equal(RealtimePresets.StandardId, new RealtimeSettings().NewBlockProfile);
         Assert.Equal(RealtimeTextOrientation.Horizontal, new RealtimeSettings().TextOrientation);
+        Assert.Empty(new RealtimeSettings().Profiles);
     }
 
     /// <summary>
-    /// What the trays were last set to survives the file, as a name rather than an ordinal.
+    /// The mode a file from 2.12.0 or earlier holds is not carried over, nor the one this branch
+    /// wrote before modes had ids: both open on 標準.
     /// </summary>
     /// <remarks>
-    /// An ordinal would be the wrong format for the same reason it is wrong for the capture layout
-    /// mode: 字幕 and 遊戲 are unlikely to be the last two answers, and the day a third arrives every
-    /// stored number means something else. The round trip is what proves the press actually keeps.
+    /// The 2.12.0 file says 字幕 for nearly everyone, and only because 字幕 was the default of the
+    /// two there were. Read as a choice, it would keep every one of them off the mode that is now the
+    /// one to start from — see <see cref="RealtimeSettings.NewBlockProfile"/>. NewBlockMode was never
+    /// released. The direction beside them was a choice, and is kept.
     /// </remarks>
     [Theory]
-    [InlineData(RealtimeBlockMode.Subtitle, RealtimeTextOrientation.Horizontal)]
-    [InlineData(RealtimeBlockMode.Subtitle, RealtimeTextOrientation.Vertical)]
-    [InlineData(RealtimeBlockMode.Panel, RealtimeTextOrientation.Horizontal)]
-    [InlineData(RealtimeBlockMode.Panel, RealtimeTextOrientation.Vertical)]
-    public void BlockDefaults_RoundTripThroughTheFileByName(
-        RealtimeBlockMode mode, RealtimeTextOrientation orientation)
+    [InlineData("BlockMode", "Subtitle")]
+    [InlineData("BlockMode", "Panel")]
+    [InlineData("NewBlockMode", "Subtitle")]
+    [InlineData("NewBlockMode", "Panel")]
+    public void TheModeAnOlderFileHolds_IsNotReadAsAChoice(string key, string mode)
+    {
+        var settings = SettingsService.Parse(
+            "{\"Realtime\":{\"" + key + "\":\"" + mode + "\",\"TextOrientation\":\"Vertical\"}}");
+
+        Assert.Equal(RealtimePresets.StandardId, settings.Realtime.NewBlockProfile);
+        Assert.Equal(RealtimeTextOrientation.Vertical, settings.Realtime.TextOrientation);
+        Assert.DoesNotContain("NewBlockMode", SettingsService.Serialize(settings));
+    }
+
+    /// <summary>What a block was last set to survives the file: the mode by id, the direction by name.</summary>
+    [Theory]
+    [InlineData(RealtimePresets.SubtitleId, RealtimeTextOrientation.Horizontal)]
+    [InlineData(RealtimePresets.SubtitleId, RealtimeTextOrientation.Vertical)]
+    [InlineData(RealtimePresets.InterfaceId, RealtimeTextOrientation.Horizontal)]
+    [InlineData(RealtimePresets.StandardId, RealtimeTextOrientation.Vertical)]
+    public void BlockDefaults_RoundTripThroughTheFile(string profile, RealtimeTextOrientation orientation)
     {
         var written = new AppSettings();
-        written.Realtime.BlockMode = mode;
+        written.Realtime.NewBlockProfile = profile;
         written.Realtime.TextOrientation = orientation;
 
         var json = SettingsService.Serialize(written);
-        Assert.Contains(mode.ToString(), json);
         Assert.Contains(orientation.ToString(), json);
 
         var reloaded = SettingsService.Parse(json);
-        Assert.Equal(mode, reloaded.Realtime.BlockMode);
+        Assert.Equal(profile, reloaded.Realtime.NewBlockProfile);
         Assert.Equal(orientation, reloaded.Realtime.TextOrientation);
     }
 
-    /// <summary>A name this build cannot read costs that field and nothing else.</summary>
+    /// <summary>A custom mode as the last one chosen survives the file with its own values.</summary>
     [Fact]
-    public void ABlockDefaultThisBuildCannotRead_OpensOnTheDefaultAndCostsNothingElse()
+    public void CustomModes_RoundTripThroughTheFile()
+    {
+        var written = new AppSettings();
+        var mine = RealtimeProfile.CreateCustom(RealtimePresets.SubtitleId, "Visual novels");
+        mine.SettleSeconds = 0.45;
+        mine.DetectorPercent = RealtimePresets.Automatic;
+        var chat = RealtimeProfile.CreateCustom(RealtimePresets.InterfaceId, "Chat");
+        chat.SentenceMerge = RealtimeSentenceMerge.None;
+        written.Realtime.Profiles = [mine, chat];
+        written.Realtime.NewBlockProfile = mine.Id;
+
+        var reloaded = SettingsService.Parse(SettingsService.Serialize(written)).Realtime;
+
+        Assert.Equal(2, reloaded.Profiles.Count);
+        var read = reloaded.Profiles[0];
+        Assert.Equal(mine.Id, read.Id);
+        Assert.Equal("Visual novels", read.Name);
+        Assert.Equal(RealtimePresets.SubtitleId, read.BasedOn);
+        Assert.Equal(0.45, read.SettleSeconds);
+        Assert.Equal(RealtimePresets.Automatic, read.DetectorPercent);
+        // Unset stays unset — it follows the preset rather than a copy of what the preset was.
+        Assert.Null(read.SentenceMerge);
+        Assert.Null(read.ConfidencePercent);
+        Assert.Equal(mine.Id, reloaded.NewBlockProfileOrStandard());
+        Assert.Equal("Chat", reloaded.Profiles[1].Name);
+        Assert.Equal(RealtimeSentenceMerge.None, reloaded.Profiles[1].SentenceMerge);
+        Assert.Equal(RealtimeMerge.Lines, reloaded.ResolveProfile(chat.Id).Merge);
+    }
+
+    /// <summary>
+    /// 分行處理 and 合併傾向, which 語句合併 replaced before any build with modes was released, are
+    /// not read: a mode written with them follows its preset's 語句合併.
+    /// </summary>
+    [Fact]
+    public void TheReplacedLayoutValues_AreNotRead()
+    {
+        var settings = SettingsService.Parse(
+            """
+            {"Realtime":{"Profiles":[{"Id":"a","Name":"A","BasedOn":"standard","Layout":"items","MergeTendency":5,"ClearAfterEmptyReads":1}]}}
+            """);
+
+        var stored = settings.Realtime.Profiles.Single();
+        Assert.Null(stored.SentenceMerge);
+        Assert.Equal(1, stored.ClearAfterEmptyReads);
+        Assert.Equal(ResolvedProfile.Standard with { Id = "a", ClearAfterEmptyReads = 1 }, settings.Realtime.ResolveProfile("a"));
+    }
+
+    /// <summary>
+    /// A block default naming a mode that has since been deleted opens on 標準, and so does every
+    /// block still on it.
+    /// </summary>
+    [Fact]
+    public void ADeletedMode_IsReadAsStandard()
+    {
+        var settings = SettingsService.Parse(
+            """{"Realtime":{"NewBlockProfile":"0123456789abcdef0123456789abcdef","Profiles":[]}}""");
+
+        Assert.Equal("0123456789abcdef0123456789abcdef", settings.Realtime.NewBlockProfile);
+        Assert.Equal(RealtimePresets.StandardId, settings.Realtime.NewBlockProfileOrStandard());
+        Assert.Same(ResolvedProfile.Standard, settings.Realtime.ResolveProfile(settings.Realtime.NewBlockProfile));
+    }
+
+    /// <summary>A choice this build cannot read costs that value only; the mode follows its preset there.</summary>
+    [Fact]
+    public void AModeValueThisBuildCannotRead_FollowsThePresetAndCostsNothingElse()
     {
         var settings = SettingsService.Parse(
             """
             {"ApiKey":"secret",
-             "Realtime":{"BlockMode":"Webtoon","TextOrientation":"Vertical","BlockCount":3}}
+             "Realtime":{"TextOrientation":"Vertical","ScrimOpacity":12,
+               "Profiles":[{"Id":"a","Name":"A","BasedOn":"interface","ReadTiming":"later","ClearAfterEmptyReads":1},
+                           {"Id":"b","Name":"B","BasedOn":"subtitle"}]}}
             """);
 
-        Assert.Equal(RealtimeBlockMode.Subtitle, settings.Realtime.BlockMode);
-        Assert.Equal(RealtimeTextOrientation.Vertical, settings.Realtime.TextOrientation);
-        Assert.Equal(3, settings.Realtime.BlockCount);
+        var realtime = settings.Realtime;
+        Assert.Equal(2, realtime.Profiles.Count);
+        var resolved = realtime.ResolveProfile("a");
+        Assert.Equal(RealtimeBlockMode.Panel, resolved.Layout);
+        // ReadTiming is no longer a value: the mode waits as 遊戲介面・聊天室 does.
+        Assert.Equal(RealtimeReadTiming.SettleThenRead, resolved.Timing);
+        Assert.Equal(1, resolved.ClearAfterEmptyReads);
+        Assert.Equal(RealtimeTextOrientation.Vertical, realtime.TextOrientation);
+        Assert.Equal(12, realtime.ScrimOpacity);
         Assert.Equal("secret", settings.ApiKey);
+    }
+
+    /// <summary>A value of the wrong type costs the one mode it is in, not every mode the user made.</summary>
+    [Fact]
+    public void AModeThatCannotBeRead_CostsOnlyItself()
+    {
+        var settings = SettingsService.Parse(
+            """
+            {"Realtime":{"Profiles":[{"Id":"a","Name":"A","SettleSeconds":"lots"},
+                                     {"Id":"b","Name":"B","SettleSeconds":0.3},
+                                     42,
+                                     null]}}
+            """);
+
+        Assert.Equal(new[] { "b" }, settings.Realtime.Profiles.Select(profile => profile.Id));
+        Assert.Equal(0.3, settings.Realtime.Profiles[0].SettleSeconds);
+    }
+
+    /// <summary>
+    /// Out of range is kept as written and held to the range as the mode is read, so a later version
+    /// with a wider range reads the file as meant.
+    /// </summary>
+    [Fact]
+    public void AValueOutOfRange_IsKeptAndHeldToTheRangeWhenRead()
+    {
+        var settings = SettingsService.Parse(
+            """
+            {"Realtime":{"Profiles":[{"Id":"a","SettleSeconds":9,"ClearAfterEmptyReads":0,"DetectorPercent":20,
+                                      "IgnoreSmallPercent":300,"SentenceMerge":"None","LineSpacing":12,"ConfidencePercent":120},
+                                     {"Id":"b","SentenceMerge":" all "}]}}
+            """);
+
+        var stored = settings.Realtime.Profiles[0];
+        Assert.Equal(9, stored.SettleSeconds);
+        // A name in any case, spaces round it, is that value.
+        Assert.Equal(RealtimeSentenceMerge.All, settings.Realtime.Profiles[1].SentenceMerge);
+        Assert.Equal(RealtimeMerge.Merged, settings.Realtime.ResolveProfile("b").Merge);
+        Assert.Equal(0, stored.ClearAfterEmptyReads);
+
+        var filled = stored.Filled();
+        Assert.Equal(RealtimeProfile.MaxSettleSeconds, filled.SettleSeconds);
+        Assert.Equal(RealtimeProfile.MinClearAfterEmptyReads, filled.ClearAfterEmptyReads);
+        Assert.Equal(RealtimeProfile.MinDetectorPercent, filled.DetectorPercent);
+        Assert.Equal(RealtimeProfile.MaxIgnoreSmallPercent, filled.IgnoreSmallPercent);
+        Assert.Equal(RealtimeSentenceMerge.None, filled.SentenceMerge);
+        Assert.Equal(RealtimeProfile.MaxConfidencePercent, filled.ConfidencePercent);
+
+        var resolved = settings.Realtime.ResolveProfile("a");
+        Assert.Equal(10, resolved.SettlePolls);
+        Assert.Equal(1, resolved.ClearAfterEmptyReads);
+        Assert.Equal(0.6, resolved.DetectorFraction);
+        Assert.Equal(0.8, resolved.IgnoreSmallFraction, 6);
+        Assert.Equal(RealtimeMerge.Lines, resolved.Merge);
+        Assert.Equal(0.95, resolved.ConfidenceFloor);
+    }
+
+    /// <summary>
+    /// 短句辨識門檻 replaced the 1–5 ConfidenceLevel it was drafted as, never released: a file that
+    /// still holds one reads the presets' 80, not step 5 held up to 60.
+    /// </summary>
+    [Fact]
+    public void ADraftConfidenceLevel_IsNotRead()
+    {
+        var settings = SettingsService.Parse(
+            """{"Realtime":{"Profiles":[{"Id":"a","Name":"A","BasedOn":"standard","ConfidenceLevel":5}]}}""");
+
+        Assert.Null(settings.Realtime.Profiles.Single().ConfidencePercent);
+        Assert.Equal(ResolvedProfile.Standard with { Id = "a" }, settings.Realtime.ResolveProfile("a"));
+    }
+
+    /// <summary>
+    /// 滾動時隱藏譯文 (#452): a file from before it has no value, and reads as the preset's — on;
+    /// a mode that turned it off keeps it off.
+    /// </summary>
+    [Fact]
+    public void HideWhileScrolling_MissingReadsAsThePresetAndOffIsKept()
+    {
+        var settings = SettingsService.Parse(
+            """
+            {"Realtime":{"Profiles":[{"Id":"a","Name":"A","BasedOn":"interface","ClearAfterEmptyReads":1},
+                                     {"Id":"b","Name":"B","BasedOn":"subtitle","HideWhileScrolling":false}]}}
+            """);
+
+        var old = settings.Realtime.Profiles.Single(profile => profile.Id == "a");
+        Assert.Null(old.HideWhileScrolling);
+        Assert.True(old.Filled().HideWhileScrolling);
+        Assert.True(settings.Realtime.ResolveProfile("a").HideWhileScrolling);
+
+        var off = settings.Realtime.Profiles.Single(profile => profile.Id == "b");
+        Assert.False(off.HideWhileScrolling);
+        Assert.Equal(ResolvedProfile.Subtitle with { Id = "b", HideWhileScrolling = false }, settings.Realtime.ResolveProfile("b"));
+    }
+
+    /// <summary>
+    /// 文字逐字顯示完畢後再翻譯: a file from before it has no value, and reads as the preset's — on;
+    /// a mode that turned it off keeps it off, and writing the settings back keeps it so.
+    /// </summary>
+    [Fact]
+    public void WaitForTyping_MissingReadsAsOnAndOffIsKept()
+    {
+        var settings = SettingsService.Parse(
+            """
+            {"Realtime":{"Profiles":[{"Id":"a","Name":"A","BasedOn":"standard","HideWhileScrolling":false},
+                                     {"Id":"b","Name":"B","BasedOn":"interface","WaitForTyping":false}]}}
+            """);
+
+        var old = settings.Realtime.Profiles.Single(profile => profile.Id == "a");
+        Assert.Null(old.WaitForTyping);
+        Assert.True(old.Filled().WaitForTyping);
+        Assert.True(settings.Realtime.ResolveProfile("a").WaitForTyping);
+        Assert.True(settings.Realtime.ResolveProfile(RealtimePresets.StandardId).WaitForTyping);
+
+        var off = settings.Realtime.Profiles.Single(profile => profile.Id == "b");
+        Assert.False(off.WaitForTyping);
+        Assert.Equal(ResolvedProfile.Interface with { Id = "b", WaitForTyping = false }, settings.Realtime.ResolveProfile("b"));
+
+        var again = SettingsService.Parse(SettingsService.Serialize(settings));
+        Assert.False(again.Realtime.Profiles.Single(profile => profile.Id == "b").WaitForTyping);
+        Assert.Null(again.Realtime.Profiles.Single(profile => profile.Id == "a").WaitForTyping);
+    }
+
+    /// <summary>
+    /// 原文消失後立即清除譯文 replaced a 1–4 slider that was never released: a 3 or 4 written by it is
+    /// kept in the file and reads as not ticked, the presets' 2.
+    /// </summary>
+    [Theory]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void AnOldKeepCount_ReadsAsNotTicked(int stored)
+    {
+        var settings = SettingsService.Parse(
+            $$$"""{"Realtime":{"Profiles":[{"Id":"a","Name":"A","BasedOn":"interface","ClearAfterEmptyReads":{{{stored}}}}]}}""");
+
+        Assert.Equal(stored, settings.Realtime.Profiles.Single().ClearAfterEmptyReads);
+        Assert.Equal(RealtimeProfile.MaxClearAfterEmptyReads, settings.Realtime.Profiles.Single().Filled().ClearAfterEmptyReads);
+        Assert.Equal(ResolvedProfile.Interface with { Id = "a" }, settings.Realtime.ResolveProfile("a"));
+    }
+
+    /// <summary>
+    /// 行距容許 and 沒有標點也合併 are no longer values of a mode: a file that still has them reads
+    /// every other value of the mode as written, and groups on the measured rules.
+    /// </summary>
+    [Fact]
+    public void ARetiredLineSpacingOrUnpunctuatedMerging_IsIgnored()
+    {
+        var settings = SettingsService.Parse(
+            """
+            {"Realtime":{"Profiles":[{"Id":"a","Name":"A","BasedOn":"subtitle","LineSpacing":5,"MergeUnpunctuated":false,"IgnoreSmallPercent":40}]}}
+            """);
+
+        var stored = Assert.Single(settings.Realtime.Profiles);
+        Assert.Equal(40, stored.IgnoreSmallPercent);
+        Assert.DoesNotContain("LineSpacing", SettingsService.Serialize(settings));
+        Assert.DoesNotContain("MergeUnpunctuated", SettingsService.Serialize(settings));
+        Assert.Equal(ResolvedProfile.Subtitle with { Id = "a", IgnoreSmallFraction = 0.4 }, settings.Realtime.ResolveProfile("a"));
+    }
+
+    /// <summary>
+    /// The list keeps no mode twice, none without an id or wearing a preset's, and no more than ten;
+    /// a mode made from anything but a preset follows 標準.
+    /// </summary>
+    [Fact]
+    public void TheModeList_IsTidiedAsItIsRead()
+    {
+        var entries = string.Join(",", Enumerable.Range(0, 14).Select(i => $$"""{"Id":"m{{i}}","Name":"M{{i}}"}"""));
+        var settings = SettingsService.Parse(
+            """
+            {"Realtime":{"Profiles":[{"Id":"","Name":"no id"},{"Id":"standard","Name":"fake"},
+                                     {"Id":"x","Name":"first","BasedOn":"elsewhere"},{"Id":"x","Name":"second"},
+            """ + entries + "]}}");
+
+        var profiles = settings.Realtime.Profiles;
+        Assert.Equal(RealtimeSettings.MaxCustomProfiles, profiles.Count);
+        Assert.Equal("first", profiles[0].Name);
+        Assert.Equal(RealtimePresets.StandardId, profiles[0].BasedOn);
+        Assert.DoesNotContain(profiles, profile => RealtimePresets.IsPreset(profile.Id) || profile.Id == "");
+        Assert.Equal("m8", profiles[^1].Id);
     }
 
     /// <summary>
@@ -557,8 +834,6 @@ public class SettingsParsingTests
             },
             Realtime =
             {
-                BlockCount = 3,
-                GuidanceExpanded = false,
                 TargetLanguage = "JA",
                 Provider = TranslationProvider.OpenAI,
                 CaptureMode = RealtimeCaptureMode.Window,
@@ -587,7 +862,6 @@ public class SettingsParsingTests
         Assert.True(settings.AutoTranslateAfterSelection);
         Assert.True(settings.SaveScreenshotToDisk);
         Assert.Equal(@"D:\shots", settings.ScreenshotSavePath);
-        Assert.False(settings.Realtime.GuidanceExpanded);
         Assert.False(settings.TranslationWindowHotkeyEnabled);
         Assert.Equal(5u, settings.RealtimePauseHotkeyModifiers);
         Assert.Equal(0x44u, settings.RealtimePauseHotkeyVirtualKey);
@@ -597,7 +871,6 @@ public class SettingsParsingTests
         Assert.True(settings.Capture.VerticalText);
         Assert.True(settings.QuickLookup.AutoCopyTranslation);
         Assert.True(settings.QuickLookup.ResultsCollapsed);
-        Assert.Equal(3, settings.Realtime.BlockCount);
         Assert.Equal(RealtimeCaptureMode.Window, settings.Realtime.CaptureMode);
         Assert.Equal(@"\\.\DISPLAY2", settings.Realtime.CaptureScreenDeviceName);
         Assert.Equal("chrome", settings.Realtime.CaptureWindowProcess);
@@ -611,18 +884,18 @@ public class SettingsParsingTests
     {
         // The reason the reader descends into groups instead of deserialising them whole: handing a
         // group to the serialiser makes the group the unit that fails, so one hand-edited nonsense
-        // capture mode would take the block count and the switches down with it.
+        // capture mode would take the scrim opacity and the switches down with it.
         var settings = SettingsService.Parse(
             "{\n"
             + "  \"Realtime\": {\n"
             + "    \"CaptureMode\": \"Telepathy\",\n"
-            + "    \"BlockCount\": 3,\n"
+            + "    \"ScrimOpacity\": 12,\n"
             + "    \"NaturalBackgroundEnabled\": true\n"
             + "  }\n"
             + "}");
 
         Assert.Equal(RealtimeCaptureMode.Screen, settings.Realtime.CaptureMode);
-        Assert.Equal(3, settings.Realtime.BlockCount);
+        Assert.Equal(12, settings.Realtime.ScrimOpacity);
         Assert.True(settings.Realtime.NaturalBackgroundEnabled);
     }
 
@@ -657,7 +930,6 @@ public class SettingsParsingTests
         Assert.Equal("Ctrl+Shift+D", settings.RealtimePauseHotkeyDisplay);
 
         // Moved, so a file written before the move no longer says anything about them.
-        Assert.Equal(1, settings.Realtime.BlockCount);
         Assert.Equal(LanguageData.DefaultTargetLanguage, settings.Realtime.TargetLanguage);
         Assert.Equal(
             OverTranslate.Services.Realtime.RealtimeSubtitleColors.DefaultScrimOpacity,
@@ -691,7 +963,7 @@ public class SettingsParsingTests
             captureGroup > lastFlatKey,
             "grouped settings must be written after every flat one");
         Assert.Equal(
-            ["Capture", "QuickLookup", "QuickTranslate", "Realtime", "OcrDebug", "OpenAi"], rootKeys.TakeLast(6));
+            ["Capture", "QuickLookup", "QuickTranslate", "Realtime", "OcrDebug", "OpenAi", "LocalAi", "Glossary"], rootKeys.TakeLast(8));
     }
 
     /// <summary>
@@ -716,7 +988,7 @@ public class SettingsParsingTests
         {
             Id = "a",
             Name = "測試用",
-            Auto = new OpenAiPromptPair { UserPrompt = "翻成 {target_name}" },
+            Template = "翻成 {target_name}",
         });
 
         var json = SettingsService.Serialize(settings);
@@ -738,6 +1010,26 @@ public class SettingsParsingTests
         Assert.True(settings.RealtimePauseHotkeyEnabled);
     }
 
+    // #398's 原文對照 shortcut arrives unset, on an upgrade as on a new installation.
+    [Fact]
+    public void MissingCompareHotkey_StaysUnset()
+    {
+        var settings = SettingsService.Parse("""{"Theme":"Light"}""");
+
+        Assert.False(settings.RealtimeCompareHotkeyEnabled);
+        Assert.Equal("", settings.RealtimeCompareHotkeyDisplay);
+    }
+
+    // 隱藏譯文's shortcut likewise arrives unset.
+    [Fact]
+    public void MissingHideHotkey_StaysUnset()
+    {
+        var settings = SettingsService.Parse("""{"Theme":"Light"}""");
+
+        Assert.False(settings.RealtimeHideHotkeyEnabled);
+        Assert.Equal("", settings.RealtimeHideHotkeyDisplay);
+    }
+
     // Ctrl+Alt+S belonged to block framing until that shortcut was removed. A file written while it
     // did says nothing about 暫停 / 繼續, so that one arrives on its new default rather than on the
     // Ctrl+Alt+Q it used to have — and a user who had recorded their own keeps theirs.
@@ -752,14 +1044,115 @@ public class SettingsParsingTests
             .RealtimePauseHotkeyDisplay);
     }
 
-    // Expanded on a file written before the setting existed: someone who has never been shown the
-    // framing guidance must not have it folded away on their behalf.
+    // 取詞翻譯 defaults to Ctrl+C+C (#321) for a new installation only. Every saved file carries the
+    // lookup kind, so one that has been running on Ctrl+Alt+Q stays on it.
     [Fact]
-    public void MissingRealtimeGuidanceSetting_StartsExpanded()
+    public void LookupDefaultsToCtrlCCButAStoredKeyboardShortcutStays()
     {
-        var settings = SettingsService.Parse("""{"Theme":"Light"}""");
+        var fresh = SettingsService.Parse("""{"Theme":"Light"}""");
+        Assert.Equal(ShortcutInputKind.CtrlCC, fresh.QuickLookupHotkeyInputKind);
+        Assert.Equal("Ctrl+C+C", fresh.QuickLookupHotkeyDisplay);
 
-        Assert.True(settings.Realtime.GuidanceExpanded);
+        var existing = SettingsService.Parse("""
+            {"QuickLookupHotkeyModifiers":3,"QuickLookupHotkeyVirtualKey":81,
+             "QuickLookupHotkeyDisplay":"Ctrl+Alt+Q","QuickLookupHotkeyInputKind":"Keyboard"}
+            """);
+        Assert.Equal(
+            ShortcutTrigger.Keyboard(3, 0x51),
+            HotkeyBindings.TriggerFor(existing, HotkeyAction.QuickLookup));
+        Assert.Equal("Ctrl+Alt+Q", existing.QuickLookupHotkeyDisplay);
+    }
+
+    /// <summary>
+    /// 語句合併 this build cannot read — a name it does not know, a number, any other type — is left
+    /// unset: the mode follows its preset there, keeps every other value, and nothing else in the file
+    /// is lost. A converter that threw would have cost the whole mode.
+    /// </summary>
+    [Theory]
+    [InlineData("\"Bogus\"")]
+    [InlineData("3")]
+    [InlineData("\"3\"")]
+    [InlineData("true")]
+    [InlineData("null")]
+    [InlineData("{\"Name\":\"Passage\"}")]
+    [InlineData("[\"Passage\"]")]
+    [InlineData("\"None,Items\"")]
+    [InlineData("\"\"")]
+    public void ASentenceMergeThisBuildCannotRead_FollowsThePresetAndCostsNothingElse(string value)
+    {
+        var settings = SettingsService.Parse(
+            "{\"Theme\":\"Light\",\"ApiKey\":\"secret\",\"Realtime\":{\"TargetLanguage\":\"JA\",\"Profiles\":[" +
+            "{\"Id\":\"a\",\"Name\":\"A\",\"BasedOn\":\"interface\",\"SentenceMerge\":" + value +
+            ",\"ClearAfterEmptyReads\":1,\"ConfidencePercent\":90}," +
+            "{\"Id\":\"b\",\"Name\":\"B\",\"BasedOn\":\"subtitle\",\"SentenceMerge\":\"None\"}]}}");
+
+        Assert.Equal("Light", settings.Theme);
+        Assert.Equal("secret", settings.ApiKey);
+        Assert.Equal("JA", settings.Realtime.TargetLanguage);
+        Assert.Equal(["a", "b"], settings.Realtime.Profiles.Select(profile => profile.Id));
+        var mode = settings.Realtime.Profiles[0];
+        Assert.Equal("A", mode.Name);
+        Assert.Null(mode.SentenceMerge);
+        Assert.Equal(RealtimeSentenceMerge.Items, mode.Filled().SentenceMerge);
+        Assert.Equal(1, mode.ClearAfterEmptyReads);
+        Assert.Equal(90, mode.ConfidencePercent);
+        Assert.Equal(RealtimeSentenceMerge.None, settings.Realtime.Profiles[1].SentenceMerge);
+    }
+
+    /// <summary>
+    /// The nine-step 合併程度 (MergeLevel, 0–8) a beta build wrote is read past and not written back:
+    /// the mode's 語句合併 goes back to its preset's, and every other value it holds stays.
+    /// </summary>
+    [Theory]
+    [InlineData("2")]
+    [InlineData("7")]
+    [InlineData("\"lots\"")]
+    public void TheMergeLevelABetaWrote_IsReadPastAndDropped(string level)
+    {
+        var settings = SettingsService.Parse(
+            "{\"Theme\":\"Light\",\"Realtime\":{\"TargetLanguage\":\"JA\",\"Profiles\":[" +
+            "{\"Id\":\"a\",\"Name\":\"A\",\"BasedOn\":\"subtitle\",\"MergeLevel\":" + level +
+            ",\"ClearAfterEmptyReads\":1,\"IgnoreSmallPercent\":40}]}}");
+
+        Assert.Equal("Light", settings.Theme);
+        Assert.Equal("JA", settings.Realtime.TargetLanguage);
+        var mode = Assert.Single(settings.Realtime.Profiles);
+        Assert.Equal("A", mode.Name);
+        Assert.Null(mode.SentenceMerge);
+        Assert.Equal(RealtimeSentenceMerge.Passage, mode.Filled().SentenceMerge);
+        Assert.Equal(1, mode.ClearAfterEmptyReads);
+        Assert.Equal(40, mode.IgnoreSmallPercent);
+        Assert.DoesNotContain("MergeLevel", SettingsService.Serialize(settings));
+    }
+
+    /// <summary>語句合併 is written by name, and reads back as written.</summary>
+    [Fact]
+    public void SentenceMergeIsWrittenByName()
+    {
+        var written = new AppSettings();
+        var mine = RealtimeProfile.CreateCustom(RealtimePresets.StandardId, "Mine");
+        mine.SentenceMerge = RealtimeSentenceMerge.All;
+        written.Realtime.Profiles = [mine];
+
+        var json = SettingsService.Serialize(written);
+
+        Assert.Contains("\"SentenceMerge\": \"All\"", json);
+        Assert.Equal(RealtimeSentenceMerge.All, SettingsService.Parse(json).Realtime.Profiles.Single().SentenceMerge);
+    }
+
+    // 2.12.0 wrote whether the edit layer's guidance plate was folded away. The plate is gone; a file
+    // that still says so reads as any other, and the key is not written back.
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void TheGuidanceStateAnOlderFileHolds_IsReadPastAndDropped(string expanded)
+    {
+        var settings = SettingsService.Parse(
+            "{\"Theme\":\"Light\",\"Realtime\":{\"GuidanceExpanded\":" + expanded + ",\"TargetLanguage\":\"JA\"}}");
+
+        Assert.Equal("Light", settings.Theme);
+        Assert.Equal("JA", settings.Realtime.TargetLanguage);
+        Assert.DoesNotContain("GuidanceExpanded", SettingsService.Serialize(settings));
     }
 
     /// <summary>
@@ -801,5 +1194,73 @@ public class SettingsParsingTests
         Assert.Equal(0.5, annotation.ShapeThickness);
         Assert.Equal(0.3, annotation.HighlighterOpacity);
         Assert.Equal(AnnotationTool.Ellipse, annotation.Shape);
+    }
+
+    /// <summary>A settings file from before 文字 (#362) opens on 24 px with all four styles off.</summary>
+    [Fact]
+    public void ASettingsFileWithoutTextPreferences_OpensOnTheTextDefaults()
+    {
+        var annotation = SettingsService.Parse("""{"Capture":{"Annotation":{"Color":"#EF4444"}}}""").Capture.Annotation;
+
+        Assert.Equal(24, annotation.TextSize);
+        Assert.False(annotation.TextBold);
+        Assert.False(annotation.TextItalic);
+        Assert.False(annotation.TextUnderline);
+        Assert.False(annotation.TextStrikethrough);
+    }
+
+    /// <summary>The 文字 size and styles are remembered between captures (#362).</summary>
+    [Fact]
+    public void TextPreferences_RoundTripThroughTheFile()
+    {
+        var written = new AppSettings();
+        written.Capture.Annotation.TextSize = 137;
+        written.Capture.Annotation.TextBold = true;
+        written.Capture.Annotation.TextStrikethrough = true;
+
+        var annotation = SettingsService.Parse(SettingsService.Serialize(written)).Capture.Annotation;
+        Assert.Equal(137, annotation.TextSize);
+        Assert.True(annotation.TextBold);
+        Assert.False(annotation.TextItalic);
+        Assert.False(annotation.TextUnderline);
+        Assert.True(annotation.TextStrikethrough);
+    }
+
+    /// <summary>Ctrl+C 複製截圖 (#445) is off unless the user turned it on.</summary>
+    [Fact]
+    public void CopyOnCtrlC_IsOffByDefaultAndInFilesFromBeforeIt()
+    {
+        Assert.False(new CaptureSettings().CopyOnCtrlC);
+        Assert.False(SettingsService.Parse("{}").Capture.CopyOnCtrlC);
+        Assert.False(SettingsService.Parse("""{"Capture":{"CloseAfterCopy":true}}""").Capture.CopyOnCtrlC);
+        Assert.True(SettingsService.Parse("""{"Capture":{"CopyOnCtrlC":true}}""").Capture.CopyOnCtrlC);
+    }
+
+    /// <summary>Once on, it stays on across a restart.</summary>
+    [Fact]
+    public void CopyOnCtrlC_RoundTripsThroughTheFile()
+    {
+        var written = new AppSettings();
+        written.Capture.CopyOnCtrlC = true;
+
+        Assert.True(SettingsService.Parse(SettingsService.Serialize(written)).Capture.CopyOnCtrlC);
+    }
+
+    [Fact]
+    public void CaptureFontFamily_DefaultsEmptyAndSurvivesRoundTrip()
+    {
+        Assert.Equal("", new CaptureSettings().FontFamily);
+        Assert.Equal("", SettingsService.Parse("{}").Capture.FontFamily);
+        Assert.Equal("", SettingsService.Parse("""{"Capture":{"FontFamily":null,"VerticalText":true}}""").Capture.FontFamily);
+
+        var wrongType = SettingsService.Parse("""{"Capture":{"FontFamily":42,"VerticalText":true}}""");
+        Assert.Equal("", wrongType.Capture.FontFamily);
+        Assert.True(wrongType.Capture.VerticalText);
+
+        var written = new AppSettings();
+        written.Capture.FontFamily = "Microsoft YaHei UI";
+        var json = SettingsService.Serialize(written);
+        Assert.Contains("\"FontFamily\": \"Microsoft YaHei UI\"", json);
+        Assert.Equal("Microsoft YaHei UI", SettingsService.Parse(json).Capture.FontFamily);
     }
 }

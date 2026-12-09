@@ -1,7 +1,8 @@
 <UserControl x:Class="OverTranslate.Views.Realtime.RealtimePage"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:ctl="clr-namespace:OverTranslate.Controls">
+             xmlns:ctl="clr-namespace:OverTranslate.Controls"
+             xmlns:local="clr-namespace:OverTranslate.Views.Realtime">
 
     <Grid Margin="28,22,28,20">
         <Grid.RowDefinitions>
@@ -30,7 +31,8 @@
                      which matters on a page whose real work — the three steps — is underneath. -->
                 <Border Style="{StaticResource CardBorder}">
                     <StackPanel>
-                        <TextBlock Text="{DynamicResource S.Realtime.TranslationSettings}" Style="{StaticResource SectionHeader}"/>
+                        <!-- Card headings on this page: RealtimeCardTitle, 設定's CardTitle a step down. -->
+                        <TextBlock Text="{DynamicResource S.Realtime.TranslationSettings}" Style="{StaticResource RealtimeCardTitle}"/>
 
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -56,8 +58,12 @@
                                      than shifting when one replaces the other. -->
                                 <Grid>
                                     <ComboBox x:Name="SrcLangBox"
-                                              Style="{StaticResource ModernComboBox}"
+                                              Style="{StaticResource OcrSourceComboBox}"
+                                              ctl:ComboBoxSearch.IsEnabled="True"
                                               SelectedValuePath="Code"/>
+                                    <!-- Out of the way while the list is open: the search field is
+                                         laid over this same spot. Opacity, because Visibility is the
+                                         page's to set (UpdateControls). -->
                                     <TextBlock x:Name="SrcLangPlaceholder"
                                                Text="{DynamicResource S.Realtime.SourceLanguagePrompt}"
                                                FontFamily="{DynamicResource AppFont}"
@@ -65,7 +71,17 @@
                                                Foreground="{DynamicResource AppTextSecondary}"
                                                Margin="9,0,28,0"
                                                VerticalAlignment="Center"
-                                               IsHitTestVisible="False"/>
+                                               IsHitTestVisible="False">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDropDownOpen, ElementName=SrcLangBox}" Value="True">
+                                                        <Setter Property="Opacity" Value="0"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
                                 </Grid>
                             </StackPanel>
 
@@ -368,54 +384,11 @@
                     </Grid>
                 </Border>
 
-                <!-- ── 步驟 3：設定翻譯區塊 ── -->
-                <Border Style="{StaticResource CardBorder}" Padding="16,14">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="200"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <StackPanel Grid.Column="0" Margin="0,0,20,0">
-                            <StackPanel Orientation="Horizontal">
-                                <Border Style="{StaticResource StepBadge}">
-                                    <TextBlock Text="3" Style="{StaticResource StepBadgeText}"/>
-                                </Border>
-                                <TextBlock Text="{DynamicResource S.Realtime.Step3Label}" Style="{StaticResource StepLabel}"/>
-                            </StackPanel>
-                            <TextBlock Text="{DynamicResource S.Realtime.Step3Name}" Style="{StaticResource StepTitle}"/>
-                            <TextBlock Text="{DynamicResource S.Realtime.Step3Desc}" Style="{StaticResource StepDescription}"/>
-                        </StackPanel>
-
-                        <StackPanel Grid.Column="1">
-                            <TextBlock Text="{DynamicResource S.Realtime.BlockCount}" Style="{StaticResource FieldLabel}" Margin="0,0,0,8"/>
-                            <!-- A stepper rather than a text field: the value is one of three, and a
-                                 box that accepts typing invites 0, 99 and empty, each of which then
-                                 needs its own rule. The number is display-only and the two buttons
-                                 are the only way in, so no input can be wrong. -->
-                            <Border Style="{StaticResource StepperBorder}" HorizontalAlignment="Left">
-                                <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="BlockCountDown"
-                                            Style="{StaticResource StepperButton}"
-                                            Content="&#xE949;"
-                                            AutomationProperties.Name="{DynamicResource S.Realtime.DecreaseBlocks}"
-                                            Click="BlockCountDown_Click"/>
-                                    <TextBlock x:Name="BlockCountText"
-                                               Style="{StaticResource StepperValue}"
-                                               Text="1"/>
-                                    <Button x:Name="BlockCountUp"
-                                            Style="{StaticResource StepperButton}"
-                                            Content="&#xE948;"
-                                            AutomationProperties.Name="{DynamicResource S.Realtime.IncreaseBlocks}"
-                                            Click="BlockCountUp_Click"/>
-                                </StackPanel>
-                            </Border>
-                            <TextBlock Text="{DynamicResource S.Realtime.BlockCountHint}"
-                                       Style="{StaticResource FieldHint}"
-                                       Margin="0,8,0,0" TextWrapping="Wrap" LineHeight="16"/>
-                        </StackPanel>
-                    </Grid>
-                </Border>
+                <!-- ── 翻譯區域預設 ── -->
+                <!-- The one card about a sitting's framing that outlives the application: the blocks
+                     the user framed, kept per screen or window. Saved from the floating bar, which is
+                     where the blocks are; listed here, which is where they are looked at. -->
+                <local:RealtimeFramingCard x:Name="FramingCard"/>
 
                 <!-- ── 顯示外觀 ── -->
                 <!-- The one card on this page whose values are kept — see the class remarks for the
@@ -435,15 +408,17 @@
                              now, so it belongs to the name of the card rather than to any group under
                              it — there were three of them before, each inside a group, and none could
                              say how much of the card it was about to undo. -->
-                        <Grid Margin="0,0,0,6">
+                        <!-- The button's 30 is let into the heading's line by the negative margin, as
+                             開啟資料夾 is on 設定's 辨識模型, so it does not push the title down. -->
+                        <Grid Margin="0,0,0,10">
                             <TextBlock Text="{DynamicResource S.Realtime.Appearance}"
-                                       Style="{StaticResource SectionHeader}"
-                                       VerticalAlignment="Center"
+                                       Style="{StaticResource RealtimeCardTitle}"
                                        Margin="0"/>
                             <Button x:Name="ResetAppearanceBtn"
                                     Style="{StaticResource IconTextButton}"
                                     HorizontalAlignment="Right"
                                     VerticalAlignment="Center"
+                                    Margin="0,-5,0,-5"
                                     ToolTip="{DynamicResource S.Realtime.ResetAppearance}"
                                     AutomationProperties.Name="{DynamicResource S.Realtime.ResetAppearance}"
                                     Click="ResetAppearanceBtn_Click">
@@ -491,8 +466,13 @@
                                      chrome, and a backdrop that went light with the theme would make
                                      a white band look invisible and a black one look far heavier
                                      than it is. -->
+                                <!-- At least, rather than exactly, 96 high: 文字大小 → 固定 sets the
+                                     preview at the size chosen, and at the top of the range the
+                                     line wraps, as it would in a session. Only the band may make it
+                                     taller — see the canvas round the 自動 scene for why that takes
+                                     care. -->
                                 <Border x:Name="PreviewBackdrop"
-                                        Height="96"
+                                        MinHeight="96"
                                         CornerRadius="4"
                                         ClipToBounds="True">
                                     <Grid>
@@ -505,8 +485,18 @@
                                              the markup. Every piece is oversized and hangs past the
                                              frame, so the blur melts the shapes into each other
                                              instead of fading the frame out at its own edges — the
-                                             Border above clips whatever spills. -->
-                                        <Grid x:Name="PreviewScene" Visibility="Collapsed">
+                                             Border above clips whatever spills.
+
+                                             Inside a canvas, sized to it by binding, because those
+                                             oversized pieces are also measured: with the frame no
+                                             longer a fixed 96 high, a 170-high ellipse made it 170
+                                             high in 自動 too. A canvas asks its parent for no room
+                                             at all, so the frame is sized by the band alone and the
+                                             scene is laid over whatever that comes to. -->
+                                        <Canvas x:Name="PreviewSceneHost">
+                                        <Grid x:Name="PreviewScene" Visibility="Collapsed"
+                                              Width="{Binding ActualWidth, ElementName=PreviewSceneHost}"
+                                              Height="{Binding ActualHeight, ElementName=PreviewSceneHost}">
                                             <Grid.Effect>
                                                 <BlurEffect Radius="26"/>
                                             </Grid.Effect>
@@ -552,21 +542,95 @@
                                                 </Rectangle.Fill>
                                             </Rectangle>
                                         </Grid>
+                                        </Canvas>
 
+                                        <!-- The margin only shows once the band is taller than the
+                                             frame's 96, where it keeps the band off the frame's
+                                             edges; below that the band is centred either way. -->
                                         <Border x:Name="PreviewScrim"
                                                 CornerRadius="3"
                                                 Padding="14,6"
+                                                Margin="0,10"
                                                 HorizontalAlignment="Center"
                                                 VerticalAlignment="Center">
                                             <TextBlock x:Name="PreviewText"
                                                        Text="{DynamicResource S.Realtime.PreviewText}"
                                                        FontFamily="Microsoft JhengHei, Segoe UI Variable Text, Segoe UI, Sans-Serif"
                                                        FontSize="15"
-                                                       FontWeight="SemiBold"/>
+                                                       FontWeight="SemiBold"
+                                                       TextWrapping="Wrap"
+                                                       TextAlignment="Center"/>
                                         </Border>
                                     </Grid>
                                 </Border>
                             </StackPanel>
+                        </Border>
+
+                        <!-- 文字大小, built as 文字顏色 below is: the tray, and beside it the value
+                             it fixes, in the column the colour box sits in — so the right edge of
+                             the card reads as one column of answers. A number rather than a slider:
+                             a size is something the reader knows ("the game's text is about 14"),
+                             not something judged by eye the way how heavy a band is drawn is, and a
+                             slider needed a second line of its own to say so. Greyed in 自動 like the
+                             colour box, for the same reason: in 自動 it is not what is being set. -->
+                        <Border Style="{StaticResource ToggleRowBorder}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="RealtimeAppearanceTray"/>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="RealtimeAppearanceSwatch"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0"
+                                               Text="&#xE8E9;"
+                                               Style="{StaticResource ToggleRowGlyph}"/>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <TextBlock Text="{DynamicResource S.Realtime.FontSize}"
+                                                   FontFamily="{DynamicResource AppFont}"
+                                                   FontSize="{StaticResource AppFontSize}"
+                                                   Foreground="{DynamicResource AppTextPrimary}"/>
+                                        <TextBlock Text="{DynamicResource S.Realtime.FontSizeHint}"
+                                                   Style="{StaticResource FieldHint}"
+                                                   Margin="0,3,12,0"/>
+                                    </StackPanel>
+
+                                    <Border Grid.Column="2"
+                                            Style="{StaticResource SegmentedTray}"
+                                            AutomationProperties.Name="{DynamicResource S.Realtime.FontSizeMode}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" SharedSizeGroup="RealtimeModeSegment"/>
+                                                <ColumnDefinition Width="Auto" SharedSizeGroup="RealtimeModeSegment"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Border x:Name="FontSizeModeThumb"
+                                                    Grid.Column="0"
+                                                    Background="{DynamicResource AppAccent}"
+                                                    CornerRadius="6"
+                                                    SizeChanged="FontSizeModeThumb_SizeChanged">
+                                                <Border.RenderTransform>
+                                                    <TranslateTransform x:Name="FontSizeModeThumbShift"/>
+                                                </Border.RenderTransform>
+                                            </Border>
+                                            <RadioButton x:Name="FontSizeAutoRadio" Grid.Column="0" GroupName="RealtimeFontSizeMode"
+                                                         Style="{StaticResource SegmentedTrackRadio}"
+                                                         Content="{DynamicResource S.Realtime.ColorAuto}"/>
+                                            <RadioButton x:Name="FontSizeFixedRadio" Grid.Column="1" GroupName="RealtimeFontSizeMode"
+                                                         Style="{StaticResource SegmentedTrackRadio}"
+                                                         Content="{DynamicResource S.Realtime.ColorFixed}"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- The same − ＋ box as the realtime bar's 顯示外觀 panel (#355): a
+                                         size typed in or stepped one at a time, in the column the
+                                         colour boxes below sit in so the right edge of the card reads
+                                         as one column of answers. -->
+                                    <ctl:FontSizeStepper Grid.Column="3"
+                                                         x:Name="FixedFontSizeStepper"
+                                                         Height="34"
+                                                         Margin="12,0,0,0"
+                                                         VerticalAlignment="Center"
+                                                         HorizontalAlignment="Stretch"/>
+                                </Grid>
                         </Border>
 
                         <!-- 文字顏色. The colour button stays where it is in 自動 rather than being
@@ -582,7 +646,7 @@
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="RealtimeAppearanceSwatch"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0"
-                                           Text="&#xEF3C;"
+                                           Text="&#xE8D3;"
                                            Style="{StaticResource ToggleRowGlyph}"/>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                     <TextBlock Text="{DynamicResource S.Realtime.TextColor}"
@@ -663,9 +727,17 @@
                                         <ColumnDefinition Width="Auto" SharedSizeGroup="RealtimeAppearanceTray"/>
                                         <ColumnDefinition Width="Auto" SharedSizeGroup="RealtimeAppearanceSwatch"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0"
-                                               Text="&#xE790;"
-                                               Style="{StaticResource ToggleRowGlyph}"/>
+                                    <!-- ToggleRowGlyph's 18 px, from the geometry's 16-unit em -->
+                                    <Path Grid.Column="0"
+                                          Data="{StaticResource ScrimColorGlyphGeometry}"
+                                          Width="18" Height="18"
+                                          Fill="{DynamicResource AppTextSecondary}"
+                                          VerticalAlignment="Center"
+                                          Margin="2,0,14,0">
+                                        <Path.RenderTransform>
+                                            <ScaleTransform ScaleX="1.125" ScaleY="1.125"/>
+                                        </Path.RenderTransform>
+                                    </Path>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <TextBlock Text="{DynamicResource S.Realtime.ScrimColor}"
                                                    FontFamily="{DynamicResource AppFont}"
@@ -890,6 +962,10 @@
                             </Grid>
                         </Border>
 
+                        <!-- The colour picker the three colour buttons above open, one at a time — the same
+                             picker as the realtime bar's 顯示外觀 panel (#355), in a panel of its own. -->
+                        <ctl:ColorPickerPopup x:Name="ColourPopup"/>
+
                         <!-- Shown only while one of the rows above is in 自動, which is the only time it
                              is about anything on screen.
 
@@ -923,6 +999,11 @@
                     </StackPanel>
                 </Border>
 
+                <!-- ── 模式 ── -->
+                <!-- After 顯示外觀 and like it kept, but not locked while a session runs: a mode
+                     changed here reaches the running blocks at once. See RealtimeProfilesCard. -->
+                <local:RealtimeProfilesCard x:Name="ProfilesCard"/>
+
                 <!-- ── 運作方式 ── -->
                 <!-- Four lines, because the on-screen half of this feature is a mode the user has
                      not seen before: what the button does, what happens next, the one property that
@@ -930,7 +1011,7 @@
                      way to put the overlays away for a scene without giving up the blocks. -->
                 <Border Style="{StaticResource CardBorder}">
                     <StackPanel>
-                        <TextBlock Text="{DynamicResource S.Realtime.HowItWorks}" Style="{StaticResource SectionHeader}"/>
+                        <TextBlock Text="{DynamicResource S.Realtime.HowItWorks}" Style="{StaticResource RealtimeCardTitle}"/>
                         <TextBlock Style="{StaticResource FieldHint}" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,6"
                                    Text="{DynamicResource S.Realtime.Step1}"/>
                         <TextBlock Style="{StaticResource FieldHint}" TextWrapping="Wrap" LineHeight="16" Margin="0,0,0,6"

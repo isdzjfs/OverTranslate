@@ -37,18 +37,29 @@
     <sys:String x:Key="S.Shell.Unpin">取消釘選</sys:String>
     <sys:String x:Key="S.Shell.CaptureBlockedByRealtimeFraming">正在框選即時翻譯區塊，請先點擊「開始翻譯」再使用截圖翻譯</sys:String>
     <sys:String x:Key="S.Shell.QuickLookupBlockedByRealtime">即時翻譯進行中，請先結束後再使用取詞翻譯</sys:String>
-    <sys:String x:Key="S.Shell.UpdateAvailable">可更新至 v{0}</sys:String>
+    <sys:String x:Key="S.Shell.UpdateAvailable">更新至 {0}</sys:String>
+    <sys:String x:Key="S.Shell.UpdateCard">版本與更新</sys:String>
+    <sys:String x:Key="S.UpdateCard.AutoCheck">每小時自動檢查</sys:String>
+    <sys:String x:Key="S.UpdateCard.LastChecked">每小時自動檢查・上次 {0}</sys:String>
+    <sys:String x:Key="S.UpdateCard.DatePattern">M/d</sys:String>
+    <sys:String x:Key="S.UpdateCard.Checking">正在檢查…</sys:String>
+    <sys:String x:Key="S.UpdateCard.UpToDate">✓ 已是最新版本</sys:String>
+    <sys:String x:Key="S.UpdateCard.Failed">無法連線至更新伺服器</sys:String>
+    <sys:String x:Key="S.UpdateCard.Found">發現新版本 {0}</sys:String>
+    <sys:String x:Key="S.UpdateCard.Check">檢查更新</sys:String>
 
     <!-- ── Tray menu ── -->
     <sys:String x:Key="S.Tray.OpenWindow">開啟翻譯視窗</sys:String>
     <sys:String x:Key="S.Tray.RealtimeWindow">即時翻譯視窗</sys:String>
+    <sys:String x:Key="S.Tray.ShowControlBar">顯示浮動視窗列</sys:String>
     <sys:String x:Key="S.Tray.Settings">設定</sys:String>
     <sys:String x:Key="S.Tray.Exit">結束</sys:String>
 
     <!-- ── About ── -->
     <sys:String x:Key="S.About.Website">前往官方網站</sys:String>
-    <sys:String x:Key="S.About.Star">GitHub 給顆 Star 支持</sys:String>
-    <sys:String x:Key="S.About.Sponsor">贊助</sys:String>
+    <sys:String x:Key="S.About.Star">給顆 Star，讓更多人看到</sys:String>
+    <sys:String x:Key="S.About.StarTip">前往 GitHub</sys:String>
+    <sys:String x:Key="S.About.Sponsor">贊助支持</sys:String>
     <sys:String x:Key="S.About.SponsorTip">透過 Buy Me a Coffee 贊助</sys:String>
     <sys:String x:Key="S.About.Version">版本 {0}</sys:String>
     <sys:String x:Key="S.About.OpenSource">免費開源，可自由使用。</sys:String>
@@ -61,14 +72,26 @@
     <!-- ── Update ── -->
     <sys:String x:Key="S.Update.WindowTitle">發現新版本</sys:String>
     <sys:String x:Key="S.Update.Heading">發現新版本！</sys:String>
+    <sys:String x:Key="S.Update.HeadingDownloading">正在下載更新…</sys:String>
+    <sys:String x:Key="S.Update.HeadingInstalling">正在安裝更新…</sys:String>
+    <sys:String x:Key="S.Update.HistoryHeading">更新紀錄</sys:String>
+    <sys:String x:Key="S.Update.HistoryCurrent">目前版本 {0}</sys:String>
+    <sys:String x:Key="S.Update.IncludesVersions">包含 {0} 個版本的更新</sys:String>
+    <sys:String x:Key="S.Update.LatestTag">最新</sys:String>
+    <sys:String x:Key="S.Update.CurrentTag">目前版本</sys:String>
+    <sys:String x:Key="S.Update.EarlierVersions">還有 {0} 個更早的版本</sys:String>
+    <sys:String x:Key="S.Update.EarlierLink">在 GitHub 查看</sys:String>
+    <sys:String x:Key="S.Update.AllVersionsLink">在 GitHub 查看所有版本</sys:String>
+    <sys:String x:Key="S.Update.HistoryUnavailable">目前無法取得更新內容。</sys:String>
+    <sys:String x:Key="S.Update.PeekSeparator" xml:space="preserve">、</sys:String>
     <sys:String x:Key="S.Update.Explanation">點擊「立即更新」後將自動下載並套用，完成後自動重新啟動。</sys:String>
     <sys:String x:Key="S.Update.NotesBefore" xml:space="preserve">想了解這次更新了什麼？</sys:String>
     <sys:String x:Key="S.Update.NotesLink">查看更新內容</sys:String>
     <sys:String x:Key="S.Update.Later">稍後再說</sys:String>
     <sys:String x:Key="S.Update.Now">立即更新</sys:String>
     <sys:String x:Key="S.Update.Skip">跳過此版本，不要再提醒我</sys:String>
-    <sys:String x:Key="S.Update.DownloadingDelta">下載更新檔 {0} · {1}</sys:String>
-    <sys:String x:Key="S.Update.DownloadingFull">下載完整安裝包 {0} · {1}</sys:String>
+    <sys:String x:Key="S.Update.DownloadingDelta">下載更新檔 {0}</sys:String>
+    <sys:String x:Key="S.Update.DownloadingFull">下載完整安裝包 {0}</sys:String>
     <sys:String x:Key="S.Update.Patching">套用更新中…</sys:String>
     <sys:String x:Key="S.Update.Preparing">準備安裝…</sys:String>
     <sys:String x:Key="S.Update.Applying">安裝中…</sys:String>
@@ -90,11 +113,20 @@
     <sys:String x:Key="S.Error.OpenAiUnparsable">OpenAI Compatible API 回應格式無法解析。</sys:String>
     <sys:String x:Key="S.Error.OpenAiNoTranslation">OpenAI Compatible API 未回傳譯文。</sys:String>
     <sys:String x:Key="S.Error.OpenAiTimeout">OpenAI Compatible API 在 {0} 秒內沒有回應。可在「翻譯服務設定」調整逾時秒數。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiNoModel">尚未下載模型，請至設定頁的「翻譯服務設定」進行下載。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiDownloading">模型下載中（{0}%），請等待下載完成後再試。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiStartFailed">本機模型啟動失敗，請嘗試使用較小的模型。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiNoGpu">未偵測到獨立顯示卡，無法使用此翻譯功能。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiTimeout">本機模型在 {0} 秒內沒有回應。可在「翻譯服務設定」調整逾時秒數。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiNoTranslation">本機模型未回傳譯文。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiCustomStartFailed">無法啟動此模型，可能是格式不受支援或顯示卡 VRAM 不足。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiCustomMissing">自訂模型資料夾中找不到 {0}，請至設定頁的「翻譯服務設定」重新選擇模型。</sys:String>
+    <sys:String x:Key="S.Error.LocalAiNoRuntime">尚未下載執行元件，請至設定頁的「翻譯服務設定」進行下載。</sys:String>
     <sys:String x:Key="S.Error.OpenAiBadUrl">OpenAI Compatible API 位址必須是有效的 HTTP 或 HTTPS 網址。</sys:String>
     <sys:String x:Key="S.Error.OpenAiNoModel">尚未指定模型名稱。請在「翻譯服務設定」中填入要使用的模型。</sys:String>
     <sys:String x:Key="S.Error.UnknownError">未知錯誤</sys:String>
     <sys:String x:Key="S.Error.NoErrorContent">未提供錯誤內容</sys:String>
-    <sys:String x:Key="S.Error.OcrUnsupportedLanguage">目前 OCR 僅支援 AUTO、EN、ZH、ZH-HANT、JA、KO、RU；「{0}」尚未支援。</sys:String>
+    <sys:String x:Key="S.Error.OcrUnsupportedLanguage">目前 OCR 僅支援 AUTO、EN、ZH、ZH-HANT、JA、KO、DE、ES、FR、IT、PT、RU、UK；「{0}」尚未支援。</sys:String>
     <sys:String x:Key="S.Error.OcrSwapTimeout">等待其他辨識結束以切換 OCR 模型時逾時。</sys:String>
     <sys:String x:Key="S.Error.OcrImageConvert">無法將影像轉換為 ONNX OCR 可讀格式。</sys:String>
     <sys:String x:Key="S.Error.OcrModelMissing">找不到 OCR 模型檔案：{0}</sys:String>
@@ -108,7 +140,7 @@
     <sys:String x:Key="S.Translation.SpeakSource">朗讀原文</sys:String>
     <!-- 來源語言為「自動」時，朗讀原文靠的是引擎回報的偵測結果；OpenAI 相容服務不會回報，所以那個
          組合是唯一永遠等不到答案、必須直接停用的狀態，這句就是使用者唯一能得知原因的地方。 -->
-    <sys:String x:Key="S.Translation.SpeakSourceOpenAi">使用 OpenAI 翻譯服務時，請先指定來源語言，才能朗讀原文。</sys:String>
+    <sys:String x:Key="S.Translation.SpeakSourceOpenAi">使用目前的翻譯服務時，請先指定來源語言，才能朗讀原文。</sys:String>
     <!-- 另一種還沒有語言可用的狀態：引擎只是還沒回答，等翻譯回來就會好，所以只給 tooltip 不給短註記。 -->
     <sys:String x:Key="S.Translation.SpeakSourceUnknown">還不知道原文是什麼語言，翻譯完成後就可以朗讀。</sys:String>
     <sys:String x:Key="S.Translation.Source">原文</sys:String>
@@ -116,8 +148,7 @@
     <sys:String x:Key="S.Translation.Result">譯文</sys:String>
     <sys:String x:Key="S.Translation.Retry">↻ 重試</sys:String>
     <sys:String x:Key="S.Translation.MissingApiKey">缺少 API Key — 請先在設定中輸入</sys:String>
-    <sys:String x:Key="S.Translation.ProviderUnavailable">{0} 目前無法使用，請改用其他翻譯來源。
-翻譯失敗：{1}</sys:String>
+    <sys:String x:Key="S.Translation.ProviderUnavailable">翻譯失敗：{0}</sys:String>
     <sys:String x:Key="S.Translation.Translating">翻譯中…</sys:String>
     <sys:String x:Key="S.Translation.SpeakFailed">朗讀失敗：{0}</sys:String>
 
@@ -154,17 +185,20 @@
     <sys:String x:Key="S.QuickLookup.Copy">複製</sys:String>
     <sys:String x:Key="S.QuickLookup.Copied">已複製</sys:String>
     <sys:String x:Key="S.QuickLookup.SpeakSource">朗讀原文</sys:String>
+    <sys:String x:Key="S.QuickLookup.SpeakResult">朗讀譯文</sys:String>
     <sys:String x:Key="S.QuickLookup.SpeakSourceTip">朗讀原文</sys:String>
     <!-- 這裡的「自動」不像文字翻譯那樣直接停用：翻譯回來後引擎會告訴我們原文是什麼語言，
          只有還沒翻譯、或引擎沒講的時候才無語可讀。 -->
     <!-- OpenAI 相容服務不會回報偵測到的原文語言，所以「自動」在這個服務下是永遠等不到的狀態，
          訊息必須指向真正能解決的動作（指定來源語言），而不是叫使用者再等。 -->
-    <sys:String x:Key="S.QuickLookup.SpeakSourceOpenAi">使用 OpenAI 翻譯服務時，請先指定來源語言，才能朗讀原文。</sys:String>
+    <sys:String x:Key="S.QuickLookup.SpeakSourceOpenAi">使用目前的翻譯服務時，請先指定來源語言，才能朗讀原文。</sys:String>
     <sys:String x:Key="S.QuickLookup.SpeakSourceUnknown">還不知道原文是什麼語言，翻譯完成後就可以朗讀。</sys:String>
     <sys:String x:Key="S.QuickLookup.Provider">翻譯服務</sys:String>
     <sys:String x:Key="S.QuickLookup.ProviderHint">與螢幕翻譯及文字翻譯共用此服務</sys:String>
     <sys:String x:Key="S.QuickLookup.AutoCopy">自動複製翻譯結果</sys:String>
     <sys:String x:Key="S.QuickLookup.AutoCopyHint">翻譯完成後，自動將結果複製到剪貼簿</sys:String>
+    <sys:String x:Key="S.QuickLookup.MultilineInput">多行輸入</sys:String>
+    <sys:String x:Key="S.QuickLookup.MultilineInputHint">保留取詞文字中的換行，並允許輸入多行文字</sys:String>
     <sys:String x:Key="S.QuickLookup.Bilingual">雙語互譯</sys:String>
     <sys:String x:Key="S.QuickLookup.BilingualHint">自動判斷輸入的語言，在指定的兩種語言之間互譯</sys:String>
     <sys:String x:Key="S.QuickLookup.BilingualFallback">偵測到其他語言時，將自動翻譯為左側選取的語言「{0}」</sys:String>
@@ -184,6 +218,8 @@
     <sys:String x:Key="S.Toolbar.Translating">翻譯中...</sys:String>
     <sys:String x:Key="S.Toolbar.Recognising">辨識中...</sys:String>
     <sys:String x:Key="S.Toolbar.Retranslate">重新翻譯</sys:String>
+    <sys:String x:Key="S.Toolbar.EditSelection">編輯框選範圍</sys:String>
+    <sys:String x:Key="S.Toolbar.EditSelectionHint">返回框選畫面進行修改</sys:String>
     <sys:String x:Key="S.Toolbar.ShowSource">顯示原文</sys:String>
     <sys:String x:Key="S.Toolbar.ShowTranslation">顯示譯文</sys:String>
     <sys:String x:Key="S.Toolbar.CopyText">複製文字</sys:String>
@@ -193,8 +229,14 @@
     <sys:String x:Key="S.Annotate.Pen">筆</sys:String>
     <sys:String x:Key="S.Annotate.Highlighter">螢光筆</sys:String>
     <sys:String x:Key="S.Annotate.Line">直線</sys:String>
+    <sys:String x:Key="S.Annotate.Arrow">箭頭</sys:String>
     <sys:String x:Key="S.Annotate.Rectangle">方框</sys:String>
     <sys:String x:Key="S.Annotate.Ellipse">圓框</sys:String>
+    <sys:String x:Key="S.Annotate.Text">文字</sys:String>
+    <sys:String x:Key="S.Annotate.Bold">粗體</sys:String>
+    <sys:String x:Key="S.Annotate.Italic">斜體</sys:String>
+    <sys:String x:Key="S.Annotate.Underline">底線</sys:String>
+    <sys:String x:Key="S.Annotate.Strikethrough">刪除線</sys:String>
     <sys:String x:Key="S.Annotate.Eraser">橡皮擦</sys:String>
     <sys:String x:Key="S.Annotate.Undo">復原</sys:String>
     <sys:String x:Key="S.Annotate.Redo">重做</sys:String>
@@ -210,13 +252,19 @@
     <sys:String x:Key="S.Toolbar.Screenshot">截圖</sys:String>
     <sys:String x:Key="S.Toolbar.OpenWindow">翻譯視窗</sys:String>
     <sys:String x:Key="S.Toolbar.OpenWindowHint">在視窗中開啟這次的翻譯結果</sys:String>
+    <sys:String x:Key="S.Toolbar.ShowSourceHint">暫時拿掉譯文，看回框選範圍原本的畫面</sys:String>
+    <sys:String x:Key="S.Toolbar.ShowTranslationHint">把譯文放回畫面上</sys:String>
+    <sys:String x:Key="S.Toolbar.CopyTextHint">把框選範圍裡的原文複製到剪貼簿</sys:String>
+    <sys:String x:Key="S.Toolbar.CopyTranslationHint">把譯文複製到剪貼簿</sys:String>
+    <sys:String x:Key="S.Toolbar.ScreenshotHint">把框選範圍現在的畫面複製到剪貼簿</sys:String>
+    <sys:String x:Key="S.Toolbar.SettingsHint">自動翻譯、截圖後自動關閉、儲存截圖等設定</sys:String>
     <sys:String x:Key="S.Toolbar.Swap">對調原文與譯文語言</sys:String>
     <sys:String x:Key="S.Toolbar.Close">結束截圖翻譯</sys:String>
     <sys:String x:Key="S.Toolbar.Direction">原文的書寫方向</sys:String>
     <sys:String x:Key="S.Toolbar.DirectionHorizontal">橫排</sys:String>
     <sys:String x:Key="S.Toolbar.DirectionVertical">直排</sys:String>
-    <sys:String x:Key="S.Toolbar.DirectionHorizontalHint">原文橫著寫，由左至右</sys:String>
-    <sys:String x:Key="S.Toolbar.DirectionVerticalHint">原文直著寫，由上至下、由右至左（日文書籍、漫畫）</sys:String>
+    <sys:String x:Key="S.Toolbar.DirectionHorizontalHint">原文橫向排列，由左至右</sys:String>
+    <sys:String x:Key="S.Toolbar.DirectionVerticalHint">原文由上至下排列，主要用於直排文字，也可翻譯部分橫排文字（日文書籍、漫畫）</sys:String>
     <sys:String x:Key="S.Toolbar.LayoutMode">框選內容的類型</sys:String>
     <sys:String x:Key="S.Toolbar.LayoutModeGeneral">一般</sys:String>
     <sys:String x:Key="S.Toolbar.LayoutModeInterface">介面</sys:String>
@@ -248,7 +296,7 @@
     <sys:String x:Key="S.Main.MinimizedBody">程式已縮小至系統匣，可使用 {0} 開始進行截圖翻譯。</sys:String>
     <sys:String x:Key="S.Main.DefaultShortcutName">已設定的快捷鍵</sys:String>
     <sys:String x:Key="S.Main.RealtimeRunningTitle">即時翻譯進行中</sys:String>
-    <sys:String x:Key="S.Main.RealtimeRunningBody">請先結束即時翻譯，再使用取詞翻譯。</sys:String>
+    <sys:String x:Key="S.Main.RealtimeRunningBody">編輯翻譯區塊時無法使用取詞翻譯。</sys:String>
     <sys:String x:Key="S.Main.MissingApiKeyTitle">缺少 API Key</sys:String>
     <sys:String x:Key="S.Main.MissingApiKeyBody">請在設定中輸入 API Key。</sys:String>
     <sys:String x:Key="S.Main.RecogniseFailedTitle">辨識失敗</sys:String>
@@ -258,22 +306,20 @@
     <sys:String x:Key="S.Main.NoTextBody">所選區域中未找到可辨識的文字。</sys:String>
     <sys:String x:Key="S.Main.Translating">翻譯中</sys:String>
     <sys:String x:Key="S.Main.TranslateFailedTitle">翻譯失敗</sys:String>
-    <sys:String x:Key="S.Main.TranslateFailedBody">目前使用的翻譯來源可能暫時無法使用。
-請切換其他翻譯來源後再試一次。
-詳細資訊：{0}</sys:String>
     <sys:String x:Key="S.Main.CopiedTitle">已複製</sys:String>
     <sys:String x:Key="S.Main.CopiedBody">已將框選截圖複製到剪貼簿。</sys:String>
     <sys:String x:Key="S.Main.TextCopiedBody">已將辨識文字複製到剪貼簿。</sys:String>
     <sys:String x:Key="S.Main.TranslationCopiedBody">已將譯文複製到剪貼簿。</sys:String>
-    <sys:String x:Key="S.Main.CopiedAndSavedBody">已複製到剪貼簿，並儲存至：
-{0}</sys:String>
+    <sys:String x:Key="S.Main.CopiedAndSavedBody">已複製到剪貼簿，並儲存至：{0}</sys:String>
     <sys:String x:Key="S.Main.CopiedSaveFailedTitle">已複製（儲存失敗）</sys:String>
     <sys:String x:Key="S.Main.CopiedSaveFailedBody">已複製到剪貼簿，但無法儲存到本機：{0}</sys:String>
     <sys:String x:Key="S.Main.CopyFailedTitle">複製失敗</sys:String>
     <sys:String x:Key="S.Main.CopyFailedBody">無法複製截圖：{0}</sys:String>
     <sys:String x:Key="S.Main.CopyTextFailedBody">剪貼簿目前無法使用，請稍後再試。</sys:String>
     <sys:String x:Key="S.Main.SpeakFailedTitle">朗讀失敗</sys:String>
-    <sys:String x:Key="S.Main.SpeakFailedBody">無法朗讀這段文字：{0}</sys:String>
+    <sys:String x:Key="S.Tts.Unreachable">無法連線至 {0} 朗讀服務，可在設定中更換服務。</sys:String>
+    <sys:String x:Key="S.Tts.Unsupported">{0} 朗讀服務不支援{1}，可在設定中更換服務。</sys:String>
+    <sys:String x:Key="S.Tts.Unavailable">{0} 朗讀服務暫時無法使用，請稍後再試或在設定中更換服務。</sys:String>
 
     <!-- ── Realtime translation ── -->
     <sys:String x:Key="S.Realtime.Title">即時翻譯</sys:String>
@@ -286,10 +332,54 @@
     <sys:String x:Key="S.Realtime.Provider">翻譯服務</sys:String>
 
     <sys:String x:Key="S.Realtime.ScreenHint">即時翻譯目前只支援單一螢幕畫面。</sys:String>
-    <sys:String x:Key="S.Realtime.BlockCount">區塊數量</sys:String>
-    <sys:String x:Key="S.Realtime.DecreaseBlocks">減少區塊數量</sys:String>
-    <sys:String x:Key="S.Realtime.IncreaseBlocks">增加區塊數量</sys:String>
-    <sys:String x:Key="S.Realtime.BlockCountHint">最多可同時建立 3 個翻譯區塊。</sys:String>
+    <sys:String x:Key="S.Realtime.BlockCountProgress">區塊 {0} / {1}</sys:String>
+
+    <!-- 翻譯區域預設 card on the 即時翻譯 page: the framings kept per screen and window. Saved from
+         the floating bar's 儲存框選, listed here — where a name can also be given to one. -->
+    <sys:String x:Key="S.Realtime.Framings">翻譯區域預設</sys:String>
+    <sys:String x:Key="S.Realtime.FramingsHint">開始翻譯時自動套用選取的預設。每個螢幕或視窗可各存多組。</sys:String>
+    <sys:String x:Key="S.Realtime.FramingsEmpty">尚未儲存任何區域。框選時從浮動視窗列的「翻譯區域預設」儲存即可。</sys:String>
+    <sys:String x:Key="S.Realtime.FramingOthers">其他螢幕或視窗</sys:String>
+    <sys:String x:Key="S.Realtime.FramingOthersCount">{0} 組</sys:String>
+    <sys:String x:Key="S.Realtime.FramingInUse">選用中</sys:String>
+    <sys:String x:Key="S.Realtime.FramingEdit">編輯</sys:String>
+    <sys:String x:Key="S.Realtime.FramingDelete">刪除</sys:String>
+    <sys:String x:Key="S.Realtime.ShowMoreFramings">顯示其餘 {0} 組</sys:String>
+    <sys:String x:Key="S.Realtime.FramingAutoName">預設 {0}</sys:String>
+    <sys:String x:Key="S.Realtime.FramingScreenShort">螢幕 {0}</sys:String>
+    <sys:String x:Key="S.Realtime.FramingDeleteTitle">刪除翻譯區域預設</sys:String>
+    <sys:String x:Key="S.Realtime.FramingDeleteConfirm">確定刪除「{0}」嗎？</sys:String>
+    <sys:String x:Key="S.Realtime.FramingDeleteConfirmTarget">確定刪除{1}的「{0}」嗎？</sys:String>
+    <sys:String x:Key="S.Realtime.FramingEditTitle">編輯翻譯區域預設</sys:String>
+    <sys:String x:Key="S.Realtime.FramingEditName">名稱</sys:String>
+    <sys:String x:Key="S.Realtime.FramingEditHint">需要調整區塊時，可在選取翻譯區塊期間，透過浮動視窗列的「翻譯區域預設」更新。</sys:String>
+    <sys:String x:Key="S.Realtime.ShowMoreProfiles">顯示其餘 {0} 個</sys:String>
+    <sys:String x:Key="S.Realtime.ShowFewer">收起</sys:String>
+    <sys:String x:Key="S.Realtime.FramingScreenName">螢幕 · {0}×{1}</sys:String>
+    <sys:String x:Key="S.Realtime.FramingsWindowUnknown">已保留的視窗</sys:String>
+    <sys:String x:Key="S.Realtime.FramingScreenChanged">預設是在 {0}×{1} 儲存的，與目前螢幕不同，未套用</sys:String>
+    <sys:String x:Key="S.Realtime.FramingSaved">已保留「{0}」，下次會自動套用</sys:String>
+    <sys:String x:Key="S.Realtime.FramingSaveFailed">無法儲存翻譯區域，請稍後再試</sys:String>
+    <sys:String x:Key="S.Realtime.FramingApplied">已套用「{0}」</sys:String>
+    <sys:String x:Key="S.Realtime.FramingSwitchHint">切換或儲存這個螢幕或視窗的翻譯區域預設。</sys:String>
+    <sys:String x:Key="S.Realtime.FramingLimitReached">已達 {0} 組上限，請先刪除現有項目。</sys:String>
+    <sys:String x:Key="S.Realtime.FramingWindowChanged">視窗大小與預設不同，未套用</sys:String>
+    <sys:String x:Key="S.Realtime.FramingSaveCurrent">儲存目前框選</sys:String>
+    <sys:String x:Key="S.Realtime.FramingSameAs">與「{0}」相同</sys:String>
+    <sys:String x:Key="S.Realtime.FramingModified">已修改</sys:String>
+    <sys:String x:Key="S.Realtime.FramingRestore">還原</sys:String>
+    <sys:String x:Key="S.Realtime.FramingUpdate">更新</sys:String>
+    <sys:String x:Key="S.Realtime.FramingUpdated">已更新「{0}」</sys:String>
+    <sys:String x:Key="S.Realtime.FramingRestored">已還原「{0}」</sys:String>
+    <sys:String x:Key="S.Realtime.FramingNone">不套用</sys:String>
+    <sys:String x:Key="S.Realtime.FramingCleared">已清空翻譯區域</sys:String>
+    <sys:String x:Key="S.Realtime.FramingClearedDiscarded">已清空翻譯區域，未儲存的修改已捨棄</sys:String>
+    <sys:String x:Key="S.Realtime.FramingAppliedDiscarded">已套用「{0}」，未儲存的修改已捨棄</sys:String>
+    <sys:String x:Key="S.Realtime.FramingBlocksShort">{0} 個區塊</sys:String>
+    <sys:String x:Key="S.Realtime.FramingScreenSizeDiffers">與目前螢幕大小不同（{0}×{1}）</sys:String>
+    <sys:String x:Key="S.Realtime.FramingWindowSizeDiffers">與目前視窗大小不同（{0}×{1}）</sys:String>
+    <sys:String x:Key="S.Realtime.FramingOffScreenShort">部分區塊在另一個螢幕上</sys:String>
+    <sys:String x:Key="S.Realtime.FramingOffScreen">部分區塊在另一個螢幕上，未套用</sys:String>
 
     <sys:String x:Key="S.Realtime.Appearance">顯示外觀</sys:String>
     <sys:String x:Key="S.Realtime.Preview">預覽</sys:String>
@@ -297,6 +387,12 @@
     <sys:String x:Key="S.Realtime.TextColor">文字顏色</sys:String>
     <sys:String x:Key="S.Realtime.TextColorHint">設定翻譯文字的顏色。選擇「自動」會沿用畫面上原文字的顏色。</sys:String>
     <sys:String x:Key="S.Realtime.TextColorMode">文字顏色模式</sys:String>
+    <sys:String x:Key="S.Realtime.FontSize">文字大小</sys:String>
+    <sys:String x:Key="S.Realtime.FontSizeHint">設定翻譯文字的大小。選擇「自動」會依照原文字大小調整。</sys:String>
+    <sys:String x:Key="S.Realtime.FontSizeMode">文字大小模式</sys:String>
+    <sys:String x:Key="S.Realtime.FontSizeValue">文字大小（px）</sys:String>
+    <sys:String x:Key="S.Realtime.FontSizeIncrease">放大文字</sys:String>
+    <sys:String x:Key="S.Realtime.FontSizeDecrease">縮小文字</sys:String>
     <sys:String x:Key="S.Realtime.ScrimColor">底色</sys:String>
     <sys:String x:Key="S.Realtime.ScrimColorHint">設定翻譯框的背景顏色。選擇「自動」會以周圍畫面補出背景，讓譯文更融入畫面。</sys:String>
     <sys:String x:Key="S.Realtime.ScrimColorMode">底色模式</sys:String>
@@ -313,6 +409,10 @@
     <sys:String x:Key="S.Realtime.BorderFixed">固定</sys:String>
     <sys:String x:Key="S.Realtime.BorderColor">邊框顏色</sys:String>
     <sys:String x:Key="S.Realtime.ResetAppearance">還原顯示外觀預設值</sys:String>
+    <sys:String x:Key="S.ColorPicker.Undo">返回上一個顏色</sys:String>
+    <sys:String x:Key="S.ColorPicker.Hex">色碼</sys:String>
+    <sys:String x:Key="S.ColorPicker.Square">飽和度與亮度</sys:String>
+    <sys:String x:Key="S.ColorPicker.Hue">色相</sys:String>
     <!-- 不是效能警語。兩個「自動」都靠讀取畫面上原本的像素來運作，畫面靜止時讀到的就是對的，
          畫面快速變動時讀到的是上一瞬間的樣子——這是合不合適的問題，不是快不快的問題。 -->
     <sys:String x:Key="S.Realtime.AutoModeBestFor">「自動」的文字顏色與底色不一定適合所有畫面；部分影音或複雜背景可能出現文字不易閱讀、擦色較突兀的情況，可依實際畫面改用「固定」。</sys:String>
@@ -323,7 +423,7 @@
          浮動控制列與浮動視窗，讀的人無從知道講的是不是同一個東西。 -->
     <sys:String x:Key="S.Realtime.Step2">2. 點擊浮動視窗列的「開始翻譯」，內容變更時會自動重新辨識並更新譯文。</sys:String>
     <sys:String x:Key="S.Realtime.Step3">3. 翻譯中的區域不會影響遊戲或介面操作，如需調整翻譯區塊，請按「編輯」。</sys:String>
-    <sys:String x:Key="S.Realtime.Step4">4. 翻譯中按 {0} 可暫停／繼續，暫停時會還原畫面原文內容。</sys:String>
+    <sys:String x:Key="S.Realtime.Step4">4. 也可以按 {0}：未啟動時開始框選，框選時開始翻譯，翻譯中可暫停／繼續；暫停時會還原畫面原文內容。</sys:String>
 
     <sys:String x:Key="S.Realtime.SelectBlocks">選取翻譯區塊</sys:String>
     <sys:String x:Key="S.Realtime.StopSession">結束即時翻譯</sys:String>
@@ -343,12 +443,24 @@
     <sys:String x:Key="S.Realtime.StartTranslating">開始翻譯</sys:String>
     <sys:String x:Key="S.Realtime.Running">即時翻譯中</sys:String>
     <sys:String x:Key="S.Realtime.Paused">已暫停</sys:String>
+    <sys:String x:Key="S.Realtime.LoadingModels">載入模型中…</sys:String>
     <sys:String x:Key="S.Realtime.Pause">暫停即時翻譯</sys:String>
     <sys:String x:Key="S.Realtime.Resume">繼續即時翻譯</sys:String>
     <sys:String x:Key="S.Realtime.EditBlocks">編輯翻譯區塊</sys:String>
+    <sys:String x:Key="S.Realtime.CollapseBar">收合浮動視窗列</sys:String>
+    <sys:String x:Key="S.Realtime.ExpandBar">展開浮動視窗列</sys:String>
+    <sys:String x:Key="S.Realtime.DockBar">停駐於右側</sys:String>
+    <sys:String x:Key="S.Realtime.DockOffHint">停駐於右側：開啟時將浮動視窗列停駐於螢幕右側，點擊箭頭可展開或收合</sys:String>
+    <sys:String x:Key="S.Realtime.DockOnHint">停駐於右側：關閉時將浮動視窗列恢復至原本位置</sys:String>
+    <sys:String x:Key="S.Realtime.LanguageNoMatch">找不到「{0}」</sys:String>
     <sys:String x:Key="S.Realtime.CrosshairOff">暫停框選，改為操作下方畫面</sys:String>
     <sys:String x:Key="S.Realtime.CrosshairOn">恢復框選</sys:String>
     <sys:String x:Key="S.Realtime.CompareDisplay">原文對照</sys:String>
+    <sys:String x:Key="S.Realtime.ShortcutUnset">未設定快捷鍵</sys:String>
+    <sys:String x:Key="S.Realtime.CompareHotkeyTaken">原文對照快捷鍵 {0} 已被其他程式占用</sys:String>
+    <sys:String x:Key="S.Realtime.HideTranslation">隱藏譯文</sys:String>
+    <sys:String x:Key="S.Realtime.ShowTranslation">顯示譯文</sys:String>
+    <sys:String x:Key="S.Realtime.HideHotkeyTaken">隱藏譯文快捷鍵 {0} 已被其他程式占用</sys:String>
     <sys:String x:Key="S.Realtime.CompareDisplayOn">已開啟</sys:String>
     <sys:String x:Key="S.Realtime.CompareDisplayOff">已關閉</sys:String>
     <sys:String x:Key="S.Realtime.CompareDisplayOnHint">原文對照：關閉時將翻譯後譯文直接覆蓋原文畫面</sys:String>
@@ -369,7 +481,8 @@
     <sys:String x:Key="S.Realtime.CaptureSourceWindow">視窗擷取</sys:String>
     <sys:String x:Key="S.Realtime.CaptureSourceScreenHint">擷取完整螢幕畫面上的所有內容。</sys:String>
     <sys:String x:Key="S.Realtime.ScreenModeUnsupported">此系統目前不支援「螢幕擷取」。</sys:String>
-    <sys:String x:Key="S.Realtime.RealtimeUnsupported">即時翻譯需要畫面擷取功能，這台 Windows 沒有提供</sys:String>
+    <sys:String x:Key="S.Realtime.RealtimeUnsupported">您的 Windows 不支援畫面擷取，無法使用即時翻譯相關功能。</sys:String>
+    <sys:String x:Key="S.Realtime.CaptureComponentMissing">您的 Windows 缺少畫面擷取元件，無法使用即時翻譯相關功能。</sys:String>
     <sys:String x:Key="S.Realtime.CaptureSourceWindowHint">擷取指定視窗內的內容。</sys:String>
     <sys:String x:Key="S.Realtime.Step1Label">步驟 1</sys:String>
     <sys:String x:Key="S.Realtime.Step1Name">選擇擷取方式</sys:String>
@@ -377,9 +490,6 @@
     <sys:String x:Key="S.Realtime.Step2Label">步驟 2</sys:String>
     <sys:String x:Key="S.Realtime.Step2Name">選擇畫面或視窗</sys:String>
     <sys:String x:Key="S.Realtime.Step2Desc">依照上一步選的方式，指定要擷取的螢幕或視窗。</sys:String>
-    <sys:String x:Key="S.Realtime.Step3Label">步驟 3</sys:String>
-    <sys:String x:Key="S.Realtime.Step3Name">設定翻譯區塊</sys:String>
-    <sys:String x:Key="S.Realtime.Step3Desc">設定畫面中要進行翻譯的區塊數量。</sys:String>
     <sys:String x:Key="S.Realtime.ScreenPrompt">選擇要擷取的螢幕。</sys:String>
     <sys:String x:Key="S.Realtime.CaptureWindowPromptLine">選擇要擷取的視窗。</sys:String>
     <sys:String x:Key="S.Realtime.CaptureWindowPrompt">請選擇視窗</sys:String>
@@ -389,7 +499,6 @@
     <sys:String x:Key="S.Realtime.CaptureWindowOnScreen">字幕框選會在{0}上進行。</sys:String>
     <sys:String x:Key="S.Realtime.RefreshWindows">重新整理</sys:String>
     <sys:String x:Key="S.Realtime.ChooseWindowFirst">請先選擇要翻譯的視窗</sys:String>
-    <sys:String x:Key="S.Realtime.WindowCaptureUnsupported">目前的 Windows 版本不支援此畫面擷取功能。</sys:String>
     <sys:String x:Key="S.Realtime.WindowCaptureGone">指定的視窗已關閉或最小化，請重新選擇視窗。</sys:String>
     <sys:String x:Key="S.Realtime.WindowCaptureFailed">無法擷取此視窗，請切換至「無邊框視窗」或「視窗化」後再試一次。</sys:String>
     <sys:String x:Key="S.Realtime.WindowCaptureFullscreen">目前的顯示模式無法擷取，請切換至「無邊框視窗」或「視窗化」後再試一次。</sys:String>
@@ -397,37 +506,125 @@
     <sys:String x:Key="S.Realtime.SessionEndedTitle">即時翻譯已結束</sys:String>
     <sys:String x:Key="S.Realtime.RemoveBlock">移除此區塊</sys:String>
 
-    <!-- Block mode picker. The em dash in the summaries separates what the mode is for from what
-         it does to the text; en-dash-with-spaces reads better in English. -->
-    <sys:String x:Key="S.Realtime.ModeSubtitle">字幕 / 漫畫</sys:String>
-    <sys:String x:Key="S.Realtime.ModeGameUi">遊戲 / 介面</sys:String>
-    <sys:String x:Key="S.Realtime.ModeSubtitleSummary">一段連續的話，整段換成下一段——影片字幕、劇情對話、漫畫對白</sys:String>
-    <sys:String x:Key="S.Realtime.ModeGameUiSummary">各自獨立的零散短文字——HUD、選單、物品說明、聊天室</sys:String>
-    <sys:String x:Key="S.Realtime.ModeSubtitleGuidance">適合影音字幕、遊戲劇情對話、漫畫文字等情境；若內容以連續閱讀的文字為主，建議使用此模式。</sys:String>
-    <sys:String x:Key="S.Realtime.ModeGameUiGuidance">適合遊戲畫面、聊天室、選單與介面文字等情境；若內容不是字幕、劇情對話或漫畫文字，建議使用此模式。</sys:String>
-    <sys:String x:Key="S.Realtime.CollapseGuidance">收合模式說明</sys:String>
-    <sys:String x:Key="S.Realtime.ExpandGuidance">展開模式說明</sys:String>
+    <!-- Block mode picker on the edit layer. The em dash in the summaries separates what the mode
+         is for from what it does to the text; en-dash-with-spaces reads better in English. -->
+    <sys:String x:Key="S.Realtime.ProfileMenu">模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileStandard">標準</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSubtitle">字幕・漫畫</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileInterface">遊戲介面・聊天室</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileStandardSummary">依畫面自動調整——字幕、漫畫、遊戲介面皆適用</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSubtitleSummary">連續閱讀的文字——影片字幕、劇情對話、漫畫對白</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileInterfaceSummary">各自獨立的文字——遊戲選單、狀態欄、聊天室</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileStandardGuidance">適合大多數畫面，會依文字內容與排列決定是否合併。若對話被拆開，或選單文字被合在一起時，可改用其他模式。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSubtitleGuidance">適合影片字幕、遊戲劇情對話與漫畫對白。多行連續的文字會傾向合併翻譯；選單或介面文字較多時，可改用其他模式。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileInterfaceGuidance">適合遊戲選單、狀態欄、聊天室等各自獨立的文字。若一段對話被拆成多句翻譯時，可改用「字幕・漫畫」模式。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileBasedOn">以「{0}」為範本。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileBasedOnModified">以「{0}」為範本，已修改 {1} 項。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileManage">模式設定…</sys:String>
+
+    <!-- 模式 card on the 即時翻譯 page: the list of modes and the values of the one selected. -->
+    <sys:String x:Key="S.Realtime.Profiles">模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfilesHint">模式需於選取翻譯區塊後選擇，各區塊可分別使用不同模式。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfilesPreset">預設</sys:String>
+    <sys:String x:Key="S.Realtime.ProfilesCustom">自訂模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfilePresetTag">預設</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileTemplateOf">範本：{0}</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileTemplateModified">範本：{0}・已修改 {1} 項</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAdd">新增自訂模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileLimit">自訂模式最多 {0} 個</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileNewTitle">新增自訂模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileTemplate">範本</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileTemplateHint">選擇一個預設作為範本，建立後可接續調整各項設定。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileCreate">建立</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileLiveApply">設定變更後會立即套用至目前的翻譯</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileNewName">自訂模式 {0}</sys:String>
+    <sys:String x:Key="S.Realtime.ProfilePresetReadOnly">預設模式無法修改</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileFork">建立自訂模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileForkName">{0}（自訂）</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileForkNameNumbered">{0}（自訂 {1}）</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileForkChange">{0}：{1} → {2}</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileOn">開啟</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileName">名稱</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileNameTaken">名稱重複，請重新命名</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileResetAll">還原為範本</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileDelete">刪除</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileDeleteTitle">刪除自訂模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileDeleteConfirm">確定刪除「{0}」模式嗎？</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileModified">已修改</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileRevert">還原為範本的值：{0}</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAdvanced">進階</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAdvancedModified">進階（已修改 {0} 項）</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileHorizontalOnly">僅適用於橫排</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileHorizontalOnlyTip">文字方向為直排的區塊不使用此設定。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAuto">自動</sys:String>
+    <sys:String x:Key="S.Realtime.ProfilePerGroup">依文字內容調整</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileManual">手動</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMerge">語句合併</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeHint">當上下語句被誤拆開時，可往右調整，讓文字更容易合併；不相關的文字常被合在一起時，則可往左調整，讓文字更容易分開。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeNone">不合併</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeItems">逐項</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeAuto">自動判斷</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergePassage">整段</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeBlock">合併</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeNoneDesc">每行獨立翻譯，不合併上下行。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeItemsDesc">每行獨立翻譯，只有明顯是同一句時才會上下合併。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeAutoDesc">依照文字的排版與內容，自動選擇合適的合併方式。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergePassageDesc">大小與位置相近的上下多行語句，會優先合併成一段。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileMergeBlockDesc">不受字級與對齊限制，位置相近的上下語句都會合併成一段。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAlign">譯文對齊</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAlignCenter">置中</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAlignLeft">靠左</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileAlignAutoTip">依原文的對齊方式排列；無法判斷時，整段文字置中，零散文字靠左。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileFilterNumbers">過濾數字與縮寫</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileFilterNumbersHint">過濾翻譯後無意義或容易誤譯的內容；部分簡短的全大寫英文名稱也可能一併略過。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileFilterTagNumbers">純數字</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileFilterTagNumberSymbols">數字與符號組合</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileFilterTagSymbols">特殊符號</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileFilterTagAbbreviations">英文縮寫</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSettle">畫面文字穩定後再讀取</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSettleHint">文字容易閃爍或是不穩定時可往右調，但翻譯速度也會隨之變慢。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSettleAutoTip">整段文字不等待；零散文字約等 0.15 秒。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSettleNone">不等待</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSeconds">約 {0} 秒</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileWaitForTyping">文字逐字顯示完畢後再翻譯</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileWaitForTypingHint">文字以逐字效果顯示時（如對話遊戲的打字效果），會等文字顯示完畢後再進行翻譯，可減少翻譯次數；直接顯示的文字則不受此影響。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileKeep">原文消失後立即清除譯文</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileKeepHint">原文消失時會立即清除譯文；部分情境下譯文可能會發生短暫閃爍。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileHideWhileScrolling">滾動時隱藏譯文</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileHideWhileScrollingHint">畫面滾動時暫時隱藏譯文，停止捲動後再顯示。關閉此選項時，譯文會隨原文移動，但可能因更新延遲而短暫錯位。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileDetector">辨識解析度</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileDetectorHint">小字辨識不清時調高；處理器或顯示卡負擔太重時調低。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileDetectorAutoTip">整段文字設為 85%；零散文字設為 68%。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfilePercent">{0}%</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileIgnoreSmall">過濾小字</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileIgnoreSmallHint">以畫面上的主要文字為基準，過濾小於設定比例的文字。比例越高，過濾的文字越多，部分需要翻譯的小字也可能被濾掉。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileConfidence">短句辨識門檻</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileConfidenceHint">僅適用於未滿 10 字的文字。調高可減少誤判，但部分較短的文字可能無法辨識；調低則能辨識更多文字，但也可能增加誤判。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileOff">關閉</sys:String>
 
     <!-- Session failures -->
     <sys:String x:Key="S.Realtime.SessionAborted">即時翻譯已中止：{0}</sys:String>
     <sys:String x:Key="S.Realtime.MissingApiKey">缺少 API Key，請先在設定中輸入。</sys:String>
-    <sys:String x:Key="S.Realtime.TranslationFailed">翻譯失敗：{0}</sys:String>
+    <sys:String x:Key="S.Realtime.RetryingAfterFailure">翻譯暫時失敗，將持續重試：{0}</sys:String>
 
     <!-- ── Translation providers ──
          Names as well as hints: "Google 翻譯" is the product's Chinese name, not a label we
          invented, and it reads wrong on an English interface. -->
-    <sys:String x:Key="S.Provider.Google">Google 翻譯 (Google2)</sys:String>
-    <sys:String x:Key="S.Provider.GoogleHint">與 ReVanced 相同的 translateHtml 介面</sys:String>
-    <sys:String x:Key="S.Provider.Google2">Google 翻譯 (RPC)</sys:String>
-    <sys:String x:Key="S.Provider.Google2Hint">新版 RPC 介面</sys:String>
-    <sys:String x:Key="S.Provider.GoogleWeb">Google 翻譯 (標準)</sys:String>
+    <sys:String x:Key="S.Provider.Google">Google 翻譯 (標準)</sys:String>
+    <sys:String x:Key="S.Provider.GoogleChrome">Google 翻譯 (Beta)</sys:String>
+    <sys:String x:Key="S.Provider.GoogleChromeHint">譯文較自然，但專有名詞可能被意譯或省略</sys:String>
     <sys:String x:Key="S.Provider.Bing">Bing 翻譯</sys:String>
     <sys:String x:Key="S.Provider.Microsoft">Microsoft 翻譯</sys:String>
-    <sys:String x:Key="S.Provider.DeepL">DeepL 翻譯</sys:String>
-    <sys:String x:Key="S.Provider.DeepLHint">需至 DeepL 官方註冊並取得 API Key</sys:String>
     <sys:String x:Key="S.Provider.Youdao">有道翻譯</sys:String>
+    <sys:String x:Key="S.Provider.TranSmart">騰訊翻譯</sys:String>
+    <sys:String x:Key="S.Provider.Yandex">Yandex 翻譯</sys:String>
+    <sys:String x:Key="S.Provider.DeepL">DeepL 翻譯</sys:String>
+    <sys:String x:Key="S.Provider.DeepLHint">需申請官方 API Key</sys:String>
+    <sys:String x:Key="S.Provider.LocalAI">AI 翻譯 (本地)</sys:String>
+    <sys:String x:Key="S.Provider.LocalAIHint">內建模型，無需安裝額外應用工具，可直接使用</sys:String>
     <sys:String x:Key="S.Provider.OpenAI">OpenAI</sys:String>
-    <sys:String x:Key="S.Provider.OpenAIHint">支援 OpenAI API 格式，建議使用本地 LLM，可透過 Ollama 快速安裝與使用。</sys:String>
+    <sys:String x:Key="S.Provider.OpenAIHint">支援 OpenAI 相容 API（如 Ollama、LM Studio、OpenRouter），建議使用本地 LLM。</sys:String>
+    <sys:String x:Key="S.Provider.OpenAICardHint">支援 OpenAI 相容 API（如 Ollama、LM Studio、OpenRouter）</sys:String>
 
     <!-- ── Settings page ── -->
     <sys:String x:Key="S.Settings.Title">設定</sys:String>
@@ -435,66 +632,177 @@
 
     <sys:String x:Key="S.Settings.Hotkeys">快捷鍵</sys:String>
     <!-- 勾選框沒有文字，所以這是它的 ToolTip，不是標籤 -->
-    <sys:String x:Key="S.Settings.HotkeyEnable">啟用此快捷鍵</sys:String>
-    <sys:String x:Key="S.Settings.HotkeyDisable">停用此快捷鍵</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyUnset">未設定</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyClear">清除快捷鍵</sys:String>
     <!-- The shortcut box has no label of its own; this is its ToolTip -->
     <sys:String x:Key="S.Settings.HotkeyRecordTip">點一下重新錄製快捷鍵</sys:String>
-    <sys:String x:Key="S.Settings.HotkeyKinds">快捷鍵可使用 Ctrl／Alt／Shift 搭配其他按鍵，也支援單一功能鍵、滑鼠按鍵以及遊戲手把。</sys:String>
-    <sys:String x:Key="S.Settings.HotkeyKindsExample">例如：Ctrl+Alt+A、Shift+A、F1、滑鼠中鍵／側鍵、XInput...等。</sys:String>
-    <sys:String x:Key="S.Settings.RealtimePauseHotkey">暫停 / 繼續</sys:String>
-    <sys:String x:Key="S.Settings.RealtimePauseHotkeyHint">暫停或繼續[[即時翻譯]]</sys:String>
-    <sys:String x:Key="S.Settings.RealtimePauseHotkeyNote">「暫停 / 繼續」僅在即時翻譯進行中可用。(可用於顯示原文)</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuide">可用按鍵說明</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideCombo">組合鍵</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideComboNote">Ctrl、Alt、Shift 可同時按多個，再加上一個按鍵</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideSingle">單一按鍵</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideDouble">連按兩下</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideDoubleNote">快速連按兩下 Ctrl，或按住 Ctrl 連按兩下 C</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideMouse">滑鼠</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideMouseMiddle">中鍵</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideMouseX1">側鍵 1</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideMouseX2">側鍵 2</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideGamepad">遊戲手把</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideGamepadNote">Xbox 相容（XInput）手把的任一按鍵</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideExclusive">獨佔</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideExclusiveNote">其他程式收不到這組按鍵</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideExclusiveExample">例：設為 Ctrl+Alt+A 後，其他程式的 Ctrl+Alt+A 會失效</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideShared">不攔截</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideSharedNote">按鍵仍會傳給目前的程式，可能同時觸發原本的功能</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideSharedExample">例：滑鼠側鍵可能讓瀏覽器返回上一頁</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyGuideSharedDouble">連按兩下僅支援以上兩組，避免重複觸發原有功能</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyElevatedNote">在以系統管理員身分執行的程式中，此快捷鍵可能無法使用</sys:String>
+    <sys:String x:Key="S.Settings.RealtimePauseHotkey">即時翻譯</sys:String>
+    <sys:String x:Key="S.Settings.RealtimeStartPauseHotkey">開始／暫停</sys:String>
+    <sys:String x:Key="S.Settings.RealtimePauseHotkeyNote">未啟動時按下快捷鍵開始框選，框選時再按一次開始翻譯；翻譯中可暫停或繼續。</sys:String>
+    <sys:String x:Key="S.Settings.RealtimeCompareHotkey">原文對照</sys:String>
+    <sys:String x:Key="S.Settings.RealtimeCompareHotkeyNote">僅在即時翻譯期間有效，切換譯文覆蓋原文或顯示於對照區域。</sys:String>
+    <sys:String x:Key="S.Settings.RealtimeHideHotkey">隱藏／顯示譯文</sys:String>
+    <sys:String x:Key="S.Settings.RealtimeHideHotkeyNote">僅在即時翻譯期間有效，隱藏譯文以檢視原畫面，隱藏期間仍會持續翻譯。</sys:String>
+    <sys:String x:Key="S.Settings.RealtimeHotkeysNote">開始／暫停與原文對照</sys:String>
     <sys:String x:Key="S.Settings.QuickLookupHotkey">取詞翻譯</sys:String>
-    <sys:String x:Key="S.Settings.QuickLookupHotkeyHint">按下快捷鍵開啟[[取詞翻譯]]</sys:String>
     <sys:String x:Key="S.Settings.QuickLookupHotkeyNote">若有選取文字，開啟視窗時會自動帶入並翻譯。</sys:String>
     <sys:String x:Key="S.Settings.QuickTranslateHotkey">替換翻譯</sys:String>
-    <sys:String x:Key="S.Settings.QuickTranslateHotkeyHint">將[[選取文字]]翻譯後貼上並取代原文</sys:String>
     <sys:String x:Key="S.Settings.QuickTranslateHotkeyNote" xml:space="preserve">僅適用於可輸入文字的欄位，非輸入區域則無法貼上。</sys:String>
     <sys:String x:Key="S.Settings.QuickTranslateSettings">翻譯設定</sys:String>
     <sys:String x:Key="S.Settings.QuickTranslateLanguageNote">此設定僅適用於替換翻譯，不會影響截圖翻譯、文字翻譯或即時翻譯。</sys:String>
+    <sys:String x:Key="S.QuickTranslate.Mode">翻譯模式</sys:String>
+    <sys:String x:Key="S.QuickTranslate.ModeOneWay">單向翻譯</sys:String>
+    <sys:String x:Key="S.QuickTranslate.OneWaySummary">{0} → {1}</sys:String>
+    <sys:String x:Key="S.QuickTranslate.BilingualSummary">{0} ⇄ {1}，依選取文字的語言決定方向</sys:String>
     <sys:String x:Key="S.Settings.HotkeyNeedsModifier">✗ 單一按鍵只能是 F1–F24、Pause 或 Scroll Lock，其他按鍵請搭配 Ctrl／Alt／Shift</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyCopyRefused">✗ Ctrl+C 為複製，無法設為快捷鍵；Ctrl+C+C 請按住 Ctrl 快速連按兩下 C</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyPasteRefused">✗ Ctrl+V 為貼上，無法設為快捷鍵</sys:String>
 
     <sys:String x:Key="S.Settings.General">一般設定</sys:String>
+    <sys:String x:Key="S.Settings.Options">選項</sys:String>
     <sys:String x:Key="S.Settings.CaptureHotkey">截圖翻譯</sys:String>
     <!-- [[…]] 內的字會以主題色強調，見 Views/Controls/HighlightedText。兩種語言的標記數量必須一致，
          StringsParityTests 會擋。 -->
-    <sys:String x:Key="S.Settings.CaptureHotkeyHint">按下快捷鍵開始[[截圖翻譯]]</sys:String>
     <sys:String x:Key="S.Settings.WindowHotkey">開啟翻譯視窗</sys:String>
-    <sys:String x:Key="S.Settings.WindowHotkeyHint">按下快捷鍵開啟[[翻譯視窗]]</sys:String>
-    <sys:String x:Key="S.Settings.AutoTranslate">自動翻譯</sys:String>
     <sys:String x:Key="S.Settings.AutoTranslateCheck">截圖翻譯框選完成時立即翻譯，不需要再手動點擊。</sys:String>
     <sys:String x:Key="S.Settings.Startup">開機啟動</sys:String>
     <sys:String x:Key="S.Settings.StartupCheck">開機時自動啟動</sys:String>
 
     <sys:String x:Key="S.Settings.ServiceSetup">翻譯服務設定</sys:String>
-    <sys:String x:Key="S.Settings.ServiceSetupHint">僅需為需要金鑰或端點的服務進行設定</sys:String>
+    <sys:String x:Key="S.Settings.ProviderMenuKeepOne">至少要保留一個服務</sys:String>
+    <sys:String x:Key="S.LocalAi.DialogTitle">AI 翻譯設定</sys:String>
+    <sys:String x:Key="S.LocalAi.Model">模型</sys:String>
+    <sys:String x:Key="S.LocalAi.ChooseModel">請選擇模型</sys:String>
+    <sys:String x:Key="S.LocalAi.ModelFile">模型狀態</sys:String>
+    <sys:String x:Key="S.LocalAi.ChooseHint">選擇模型後，這裡會顯示檔案大小與下載按鈕。</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipNotDownloaded">尚未下載</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipDownloading">下載中</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipPreparing">準備中</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipFailed">下載失敗</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipUnavailable">無法使用</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipReady">已就緒</sys:String>
+    <sys:String x:Key="S.LocalAi.Download">下載（{0} GB）</sys:String>
+    <sys:String x:Key="S.LocalAi.RuntimeNote">另含 {0} MB 執行元件，首次使用時下載。</sys:String>
+    <sys:String x:Key="S.LocalAi.FreeSpace">{0} 槽剩餘空間：{1} GB</sys:String>
+    <sys:String x:Key="S.LocalAi.NoSpace">{0} 槽空間不足：需要 {1} GB，剩餘 {2} GB。</sys:String>
+    <sys:String x:Key="S.LocalAi.Progress">{0} / {1} GB（{2}%）</sys:String>
+    <sys:String x:Key="S.LocalAi.Remaining">剩餘約 {0} 分鐘</sys:String>
+    <sys:String x:Key="S.LocalAi.RemainingUnderMinute">剩餘不到 1 分鐘</sys:String>
+    <sys:String x:Key="S.LocalAi.Background">可關閉此視窗，下載會在背景繼續進行。</sys:String>
+    <sys:String x:Key="S.LocalAi.Verifying">正在確認檔案完整性…</sys:String>
+    <sys:String x:Key="S.LocalAi.NetworkError">無法連線至下載伺服器，請確認網路連線後重試。</sys:String>
+    <sys:String x:Key="S.LocalAi.Retry">重試</sys:String>
+    <sys:String x:Key="S.LocalAi.RetryNote">已下載的部分會保留，重試時會接續下載。</sys:String>
+    <sys:String x:Key="S.LocalAi.Running">執行中</sys:String>
+    <sys:String x:Key="S.LocalAi.Stopped">未啟動</sys:String>
+    <sys:String x:Key="S.LocalAi.Starting">啟動中…</sys:String>
+    <sys:String x:Key="S.LocalAi.Restarting">模型異常結束，正在重新啟動…</sys:String>
+    <sys:String x:Key="S.LocalAi.StartFailed">模型啟動失敗。</sys:String>
+    <sys:String x:Key="S.LocalAi.Details">查看詳細資訊</sys:String>
+    <sys:String x:Key="S.LocalAi.Release">立即釋放</sys:String>
+    <sys:String x:Key="S.LocalAi.ReleaseNote">立即關閉模型以釋放記憶體，下次翻譯時會自動重新啟動。</sys:String>
+    <sys:String x:Key="S.LocalAi.StoppedNote">使用此翻譯服務翻譯時會自動啟動模型。</sys:String>
+    <sys:String x:Key="S.LocalAi.DeleteModel">刪除模型</sys:String>
+    <sys:String x:Key="S.LocalAi.DownloadedTag">已下載</sys:String>
+    <sys:String x:Key="S.LocalAi.Delete">刪除</sys:String>
+    <sys:String x:Key="S.LocalAi.DeleteConfirm">確定要刪除「{0}」嗎？刪除後需重新下載。</sys:String>
+    <sys:String x:Key="S.LocalAi.DeleteFailed">無法刪除模型檔案，請稍後再試。</sys:String>
+    <sys:String x:Key="S.LocalAi.Style">翻譯風格</sys:String>
+    <sys:String x:Key="S.LocalAi.Optional">（選填）</sys:String>
+    <sys:String x:Key="S.LocalAi.StylePlaceholder">例如：語氣口語、輕鬆</sys:String>
+    <sys:String x:Key="S.LocalAi.Idle">閒置後自動釋放</sys:String>
+    <sys:String x:Key="S.LocalAi.IdleNote">超過設定時間沒有翻譯，將自動關閉模型以釋放記憶體。下次翻譯時會自動重新啟動（模型初始化需等待數秒）。</sys:String>
+    <sys:String x:Key="S.LocalAi.Minutes">{0} 分鐘</sys:String>
+    <sys:String x:Key="S.LocalAi.Recommended">推薦</sys:String>
+    <sys:String x:Key="S.LocalAi.OtherVersions">其他版本</sys:String>
+    <sys:String x:Key="S.LocalAi.ColumnFile">檔案</sys:String>
+    <sys:String x:Key="S.LocalAi.ColumnVram">VRAM</sys:String>
+    <sys:String x:Key="S.LocalAi.NotEnoughVram">顯示卡 VRAM 不足</sys:String>
+    <sys:String x:Key="S.LocalAi.CardNoModel">尚未下載模型</sys:String>
+    <sys:String x:Key="S.LocalAi.CardDownloading">下載中 {0}%</sys:String>
+    <sys:String x:Key="S.LocalAi.CardReady">{0} · 已就緒</sys:String>
+    <sys:String x:Key="S.LocalAi.CardRunning">{0} · 執行中</sys:String>
+    <sys:String x:Key="S.LocalAi.ModelDescHy7B">專用翻譯模型 · 針對中文翻譯最佳化</sys:String>
+    <sys:String x:Key="S.LocalAi.ModelDescGemmaE4B">通用語言模型 · 涵蓋 140 多種語言</sys:String>
+    <sys:String x:Key="S.LocalAi.CustomModels">自訂模型</sys:String>
+    <sys:String x:Key="S.LocalAi.SourceDefault">預設模型</sys:String>
+    <sys:String x:Key="S.LocalAi.CustomDropTitle">將 .gguf 模型檔放入自訂模型資料夾</sys:String>
+    <sys:String x:Key="S.LocalAi.CustomDropNote">放入後會自動出現在清單中。</sys:String>
+    <sys:String x:Key="S.LocalAi.CustomUnsupported">不支援的檔案</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipNoRuntime">缺執行元件</sys:String>
+    <sys:String x:Key="S.LocalAi.DownloadRuntime">下載執行元件（{0} MB）</sys:String>
+    <sys:String x:Key="S.LocalAi.ChipMissing">找不到檔案</sys:String>
+    <sys:String x:Key="S.LocalAi.CustomMissing">自訂模型資料夾中找不到 {0}。</sys:String>
+    <sys:String x:Key="S.LocalAi.CurrentModel">目前使用</sys:String>
+    <sys:String x:Key="S.LocalAi.CurrentCustom">{0}（自訂模型）</sys:String>
+    <sys:String x:Key="S.LocalAi.CurrentDefault">{0}（預設模型）</sys:String>
+    <sys:String x:Key="S.LocalAi.SwitchToCustom">在此選擇模型即可改用自訂模型。</sys:String>
+    <sys:String x:Key="S.LocalAi.SwitchToDefault">在此選擇模型即可改用預設模型。</sys:String>
+    <sys:String x:Key="S.Settings.ProviderGroupFree">一般翻譯</sys:String>
+    <sys:String x:Key="S.Settings.ProviderGroupKeyed">AI 翻譯</sys:String>
+    <sys:String x:Key="S.Settings.ProviderGroupAids">翻譯輔助</sys:String>
+    <sys:String x:Key="S.Settings.SpeechProvider">朗讀服務</sys:String>
+    <sys:String x:Key="S.Settings.SpeechFollowsProvider">跟隨翻譯服務</sys:String>
+    <sys:String x:Key="S.Settings.SpeechFollowsProviderHint">優先使用目前翻譯服務提供的朗讀功能，若不支援朗讀，則使用上方選擇的朗讀服務。</sys:String>
+    <sys:String x:Key="S.Settings.SpeechInUse">目前使用：{0}（跟隨翻譯服務）</sys:String>
+    <sys:String x:Key="S.Settings.SpeechInUsePlain">目前使用：{0}</sys:String>
     <sys:String x:Key="S.Settings.ServiceNeedsSetup">需設定</sys:String>
     <sys:String x:Key="S.Settings.ServiceReady">已設定</sys:String>
     <sys:String x:Key="S.Settings.ServiceDefault">使用預設</sys:String>
     <sys:String x:Key="S.Settings.ServiceDialogTitle">{0}設定</sys:String>
     <sys:String x:Key="S.Settings.ApiBaseUrl">API 位址</sys:String>
     <sys:String x:Key="S.Settings.OpenAiTimeout">逾時</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiMode">翻譯模式</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeSegment">標準</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeBatch">整批</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeSegmentHint">依序逐一翻譯畫面上的文字區塊。</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeBatchHint">將畫面上的文字區塊組合後一起翻譯。</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeSegmentPro1">本機模型上速度較快</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeBatchPro1">參考整個畫面，語意更連貫</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeBatchPro2">請求次數較少，更適合雲端服務</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeSuits">適合</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeSegmentTag1">影片字幕</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeSegmentTag2">劇情對話</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeBatchTag1">漫畫</sys:String>
+    <sys:String x:Key="S.Settings.OpenAiModeBatchTag2">聊天室</sys:String>
+    <sys:String x:Key="S.Settings.PromptModeSwitchTitle">切換翻譯模式</sys:String>
+    <sys:String x:Key="S.Settings.PromptModeSwitchToBatch">目前使用自訂提示詞，要切換成「整批」的預設提示詞嗎？</sys:String>
+    <sys:String x:Key="S.Settings.PromptModeSwitchToSegment">目前使用自訂提示詞，要切換成「標準」的預設提示詞嗎？</sys:String>
+    <sys:String x:Key="S.Settings.PromptModeUseDefault">切換預設</sys:String>
+    <sys:String x:Key="S.Settings.PromptModeKeep">保留</sys:String>
     <sys:String x:Key="S.Settings.OpenAiTimeoutUnit">秒</sys:String>
     <sys:String x:Key="S.Settings.OpenAiTimeoutMin">最少 {0} 秒</sys:String>
     <sys:String x:Key="S.Settings.ModelName">模型名稱</sys:String>
-    <sys:String x:Key="S.Settings.CopyModelName">複製模型名稱</sys:String>
     <sys:String x:Key="S.Settings.ModelRequired">必填</sys:String>
-    <sys:String x:Key="S.Settings.OllamaGuide">本地 LLM (Ollama) 安裝教學</sys:String>
-    <sys:String x:Key="S.Settings.PromptAuto">來源：自動</sys:String>
-    <sys:String x:Key="S.Settings.PromptExplicit">來源：指定語言</sys:String>
-    <sys:String x:Key="S.Settings.PromptAutoHint">此提示詞僅在來源語言設為「自動（Automatic）」時套用。</sys:String>
-    <sys:String x:Key="S.Settings.PromptExplicitHint">此提示詞僅在指定來源語言時套用，例如「英文（English）」等。</sys:String>
+    <sys:String x:Key="S.Settings.OllamaGuide">本地 LLM 架設教學</sys:String>
     <sys:String x:Key="S.Settings.ModelProfiles">模型設定</sys:String>
-    <sys:String x:Key="S.Settings.ProfileInUse">目前使用的設定</sys:String>
-    <sys:String x:Key="S.Settings.ProfileListTitle">設定清單</sys:String>
     <sys:String x:Key="S.Settings.ProfileAdd">新增設定（{0}/{1}）</sys:String>
-    <sys:String x:Key="S.Settings.ProfileSnapshotTitle">系統預設會隨版本更新</sys:String>
-    <sys:String x:Key="S.Settings.ProfileSnapshotBody">如果想要保留目前系統預設，請新增一份自訂設定。</sys:String>
-    <sys:String x:Key="S.Settings.ProfileSnapshotAction">複製預設設定</sys:String>
+    <sys:String x:Key="S.Settings.ProfileListHint">點選要使用的設定</sys:String>
+    <sys:String x:Key="S.Settings.ProfileBuiltInNote">系統預設會隨版本更新；想保留目前的內容，按系統預設右側的複製鈕另存一份。</sys:String>
+    <sys:String x:Key="S.Settings.ProfileCopy">複製成新設定</sys:String>
+    <sys:String x:Key="S.Settings.ProfileTagCustomPrompt">自訂提示詞</sys:String>
     <sys:String x:Key="S.Settings.ProfileSnapshotName">系統預設 v{0}</sys:String>
-    <sys:String x:Key="S.Settings.PromptAutoScope">僅在來源語言設為「自動」時使用以下提示詞。</sys:String>
-    <sys:String x:Key="S.Settings.PromptExplicitScope">僅在指定來源語言（例如「英文」）時使用以下提示詞。</sys:String>
-    <sys:String x:Key="S.Settings.PromptDeleteTitle">刪除提示詞</sys:String>
+    <sys:String x:Key="S.Settings.PromptDeleteTitle">刪除設定</sys:String>
     <sys:String x:Key="S.Settings.PromptDeleteConfirm">確定要刪除「{0}」嗎？刪除後無法復原。</sys:String>
     <!-- 提示詞清單。預設提示詞唯讀，要改就是自己新增一則；名稱是使用者取的 -->
     <sys:String x:Key="S.Settings.PromptDefaultName">系統預設</sys:String>
@@ -503,36 +811,29 @@
     <sys:String x:Key="S.Settings.PromptEditTitle">編輯設定</sys:String>
     <sys:String x:Key="S.Settings.PromptDelete">刪除</sys:String>
     <sys:String x:Key="S.Settings.PromptName">名稱</sys:String>
-    <sys:String x:Key="S.Settings.PromptNamePlaceholder">為這個提示詞命名</sys:String>
-    <sys:String x:Key="S.Settings.PromptContent">提示詞內容</sys:String>
-    <sys:String x:Key="S.Settings.PromptRoleEmpty">未設定</sys:String>
-    <sys:String x:Key="S.Settings.PromptSourceLanguage">來源語言</sys:String>
-    <sys:String x:Key="S.Settings.PromptSourceAuto">自動</sys:String>
-    <sys:String x:Key="S.Settings.PromptSourceExplicit">指定語言</sys:String>
-    <sys:String x:Key="S.Settings.PromptSystemPlaceholder">請輸入系統提示詞…</sys:String>
-    <sys:String x:Key="S.Settings.PromptUserPlaceholder">請輸入使用者提示詞…</sys:String>
-    <sys:String x:Key="S.Settings.PromptNeedOne">System Prompt 與 User Prompt 至少需填寫一項</sys:String>
-    <sys:String x:Key="S.Settings.PromptOtherEmpty">「{0}」的提示詞尚未填寫</sys:String>
-    <sys:String x:Key="S.Settings.PromptSystemTip">可依所選模型的建議格式設定系統提示詞；若不需要可留空。</sys:String>
-    <sys:String x:Key="S.Settings.PromptUserTip">可依所選模型的建議格式設定使用者提示詞；若不需要可留空。</sys:String>
-    <sys:String x:Key="S.Settings.PromptNewName">我的提示詞 {0}</sys:String>
-    <sys:String x:Key="S.Settings.PromptLoadDefault">帶入預設提示詞</sys:String>
-    <!-- 可用參數表。範例欄的語言名稱會跟著介面語言，因為代入提示詞的名稱就是介面語言的名稱；代碼欄固定是模型使用的語言代碼 -->
+    <sys:String x:Key="S.Settings.PromptNamePlaceholder">為這個設定命名</sys:String>
     <sys:String x:Key="S.Settings.PromptParams">可用參數</sys:String>
-    <sys:String x:Key="S.Settings.PromptParamsTip">送出前會替換為實際使用的語言資訊。</sys:String>
-    <sys:String x:Key="S.Settings.PromptParamCol1">參數</sys:String>
-    <sys:String x:Key="S.Settings.PromptParamCol2">說明</sys:String>
-    <sys:String x:Key="S.Settings.PromptParamCol3">範例</sys:String>
     <sys:String x:Key="S.Settings.PromptParamSourceName">來源語言名稱</sys:String>
     <sys:String x:Key="S.Settings.PromptParamSourceCode">來源語言代碼</sys:String>
     <sys:String x:Key="S.Settings.PromptParamTargetName">目標語言名稱</sys:String>
     <sys:String x:Key="S.Settings.PromptParamTargetCode">目標語言代碼</sys:String>
     <sys:String x:Key="S.Settings.PromptParamSourceNameExample">英文</sys:String>
     <sys:String x:Key="S.Settings.PromptParamTargetNameExample">日文</sys:String>
+    <sys:String x:Key="S.Settings.PromptParamsTipAuto">當來源語言為「自動」時，{source_name} 與 {source_code} 會留空。</sys:String>
+    <sys:String x:Key="S.Settings.PromptTemplate">提示詞</sys:String>
+    <sys:String x:Key="S.Settings.PromptTemplateHint">翻譯時送給模型的內容。大括號標示的參數會換成實際的文字。</sys:String>
+    <sys:String x:Key="S.Settings.PromptTemplateReset">還原預設</sys:String>
+    <sys:String x:Key="S.Settings.PromptParamText">要翻譯的原文，一次只送出一個文字區塊進行翻譯。未使用此參數時，{text} 會自動附加於提示詞末尾。</sys:String>
+    <sys:String x:Key="S.Settings.PromptParamTextBatch">要翻譯的原文，畫面上的文字區塊會組合後一起送出，每塊一行並加上編號，例如 &lt;1&gt;text...&lt;/1&gt;。未使用此參數時，{text} 會自動附加於提示詞末尾。</sys:String>
+    <sys:String x:Key="S.Settings.PromptParamContext">先前的翻譯內容，可供模型參考上下文及用詞，讓語意更連貫。沒有可參考的內容時，會自動移除此部分及多餘的空行。未使用此參數時，模型將無法參考先前的翻譯內容。</sys:String>
+    <sys:String x:Key="S.Settings.PromptNewName">我的設定 {0}</sys:String>
     <sys:String x:Key="S.Settings.OpenAiAdvanced">進階</sys:String>
     <sys:String x:Key="S.Settings.ModelResetTip">帶入推薦模型</sys:String>
-    <sys:String x:Key="S.Settings.AdvancedHint">未啟用的參數不會傳送。不同模型支援的參數、範圍與建議值可能不同，請依模型文件設定。</sys:String>
-    <sys:String x:Key="S.Settings.ParamEnable">啟用</sys:String>
+    <sys:String x:Key="S.Settings.ThinkingOff">關閉思考</sys:String>
+    <sys:String x:Key="S.Settings.ThinkingOffDetail">送出 reasoning_effort: none</sys:String>
+    <sys:String x:Key="S.Settings.ThinkingOffTip" xml:space="preserve">要求模型直接回答、不先思考。部分通用模型預設會先思考再回答，翻譯會明顯變慢，甚至逾時；翻譯專用模型通常不需要。
+有些服務不認得這個參數會回錯誤，這時請取消勾選。</sys:String>
+    <sys:String x:Key="S.Settings.AdvancedHint">沒勾的參數不會送出。各模型支援的參數與範圍不同，請以模型文件為準。</sys:String>
     <sys:String x:Key="S.Settings.Temperature">Temperature</sys:String>
     <sys:String x:Key="S.Settings.TemperatureRange">範圍：0.0 ~ 2.0</sys:String>
     <sys:String x:Key="S.Settings.TemperatureTip" xml:space="preserve">調整模型對高機率結果的偏好程度。數值越低，越傾向選擇最可能的表達；
@@ -553,8 +854,15 @@
     <sys:String x:Key="S.Settings.OpenFolderTip">開啟資料夾</sys:String>
     <sys:String x:Key="S.Settings.MangaModels">漫畫直排模型</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsDesc1">日文漫畫直排專用，辨識更完整、速度更快。</sys:String>
+    <sys:String x:Key="S.Settings.NotePrefix">註：</sys:String>
+    <sys:String x:Key="S.Settings.ModelsLocationHint">模型存放位置可至設定頁的「進階設定」進行修改。</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsDesc2">需 1 GB 以上 VRAM，建議 2 GB。</sys:String>
-    <sys:String x:Key="S.Settings.MangaModelsDesc2Unsupported">顯示卡不支援 DirectX 12，將改用一般辨識。</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsDesc2Unsupported">顯示卡不支援 DirectX 12，僅能使用 CPU，辨識速度較慢。</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsDesc1Cpu">日文漫畫直排專用，辨識更完整。</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsDesc2Cpu">CPU 辨識速度較慢。</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsDevice">執行裝置</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsDeviceGpu">顯示卡</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsDeviceCpu">CPU</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsFeatureVertical">日文直排</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsFeatureMissed">漏句更少</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsFeatureFast">速度更快</sys:String>
@@ -569,7 +877,8 @@
     <sys:String x:Key="S.Settings.MangaModelsDisabled">已停用</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsNoGpu">無法使用</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsFailed">下載失敗</sys:String>
-    <sys:String x:Key="S.Settings.MangaModelsUnsupported">不支援</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsOutdated">有新版本</sys:String>
+    <sys:String x:Key="S.Settings.MangaModelsUpdated">模型已更新，重新下載前暫用預設模型。</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsProgress">{0} / {1} MB · {2}%</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsEnabled">已啟用漫畫直排模型</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsSwitchedOff">已停用（使用預設模型）</sys:String>
@@ -581,16 +890,19 @@
     <sys:String x:Key="S.Settings.MangaModelsErrorDisk">無法儲存模型，請確認磁碟空間是否足夠。</sys:String>
     <sys:String x:Key="S.Settings.MangaModelsErrorOther">下載沒有完成，請再試一次。</sys:String>
 
-    <sys:String x:Key="S.Settings.Appearance">外觀</sys:String>
     <sys:String x:Key="S.Settings.Theme">主題</sys:String>
     <sys:String x:Key="S.Settings.ThemeLight">淺色</sys:String>
     <sys:String x:Key="S.Settings.ThemeDark">深色</sys:String>
     <sys:String x:Key="S.Settings.UiLanguage">介面語言</sys:String>
+    <sys:String x:Key="S.Settings.CaptureFont">截圖翻譯字體</sys:String>
+    <sys:String x:Key="S.Settings.CaptureFontDefault">預設（依目標語言選擇）</sys:String>
+    <sys:String x:Key="S.Settings.CaptureFontHint">用於覆蓋在截圖上的譯文；缺少字形時會自動使用預設字體。</sys:String>
 
     <sys:String x:Key="S.Settings.Advanced">進階設定</sys:String>
-    <sys:String x:Key="S.Settings.Logging">應用紀錄</sys:String>
-    <sys:String x:Key="S.Settings.LoggingCheck">記錄詳細資訊</sys:String>
-    <sys:String x:Key="S.Settings.LoggingHint">啟用後會記錄更多應用程式資訊，僅建議於問題排查時開啟。</sys:String>
+    <sys:String x:Key="S.Settings.AppLog">應用程式記錄</sys:String>
+    <sys:String x:Key="S.Settings.AppLogHint">詳細記錄會包含更多應用程式資訊，僅建議於問題排查時使用。</sys:String>
+    <sys:String x:Key="S.Settings.AppLogNormal">一般</sys:String>
+    <sys:String x:Key="S.Settings.AppLogDetailed">詳細</sys:String>
     <sys:String x:Key="S.Settings.OcrLineBoxes">OCR 辨識框</sys:String>
     <sys:String x:Key="S.Settings.OcrLineBoxesHint">顯示 OCR 偵測到的原文文字範圍。</sys:String>
     <sys:String x:Key="S.Settings.TextGroupBoxes">文字組合框</sys:String>
@@ -615,7 +927,7 @@
 
     <!-- Settings page, composed in code-behind -->
     <sys:String x:Key="S.Settings.Saved">✓ 已儲存</sys:String>
-    <sys:String x:Key="S.Settings.HotkeyPromptAnyInput">請按鍵盤按鍵、滑鼠中鍵／側鍵或遊戲手把按鍵…</sys:String>
+    <sys:String x:Key="S.Settings.HotkeyPromptAnyInput">請按下快捷鍵…</sys:String>
     <sys:String x:Key="S.Settings.MouseMiddle">滑鼠中鍵</sys:String>
     <sys:String x:Key="S.Settings.MouseX1">滑鼠側鍵 1</sys:String>
     <sys:String x:Key="S.Settings.MouseX2">滑鼠側鍵 2</sys:String>
@@ -645,7 +957,7 @@
     <!-- ── 語言名稱 ── -->
     <!-- 語言選單裡的語言名稱。英文名由 LangItem.English 另外帶著，所以這裡只寫介面語言自己的說法。 -->
     <sys:String x:Key="S.Lang.Automatic">自動</sys:String>
-    <sys:String x:Key="S.Lang.AutomaticOcr">自動（中英日俄）</sys:String>
+    <sys:String x:Key="S.Lang.AutomaticOcr">自動（中英日）</sys:String>
     <sys:String x:Key="S.Lang.English">英文</sys:String>
     <sys:String x:Key="S.Lang.Japanese">日文</sys:String>
     <sys:String x:Key="S.Lang.Korean">韓文</sys:String>
@@ -658,6 +970,7 @@
     <sys:String x:Key="S.Lang.Greek">希臘文</sys:String>
     <sys:String x:Key="S.Lang.Spanish">西班牙文</sys:String>
     <sys:String x:Key="S.Lang.Estonian">愛沙尼亞文</sys:String>
+    <sys:String x:Key="S.Lang.Persian">波斯文</sys:String>
     <sys:String x:Key="S.Lang.Finnish">芬蘭文</sys:String>
     <sys:String x:Key="S.Lang.French">法文</sys:String>
     <sys:String x:Key="S.Lang.Hungarian">匈牙利文</sys:String>
@@ -676,10 +989,18 @@
     <sys:String x:Key="S.Lang.Swedish">瑞典文</sys:String>
     <sys:String x:Key="S.Lang.Turkish">土耳其文</sys:String>
     <sys:String x:Key="S.Lang.Ukrainian">烏克蘭文</sys:String>
+    <sys:String x:Key="S.Lang.Vietnamese">越南文</sys:String>
 
     <sys:String x:Key="S.Toolbar.DebugAssist">偵錯輔助</sys:String>
-    <sys:String x:Key="S.Toolbar.ShowMore">顯示更多</sys:String>
-    <sys:String x:Key="S.Toolbar.MoreGeneral">一般</sys:String>
+    <sys:String x:Key="S.Toolbar.DebugAssistOn">{0} 項開啟</sys:String>
+    <sys:String x:Key="S.Toolbar.CloseAfterCopy">截圖後自動關閉</sys:String>
+    <sys:String x:Key="S.Toolbar.CloseAfterCopyTip">按下「截圖」複製到剪貼簿後，直接結束截圖翻譯</sys:String>
+    <sys:String x:Key="S.Toolbar.CopyOnCtrlC">Ctrl+C 複製截圖</sys:String>
+    <sys:String x:Key="S.Toolbar.CopyOnCtrlCTip">框選完成後，按 Ctrl+C 即可截圖</sys:String>
+    <sys:String x:Key="S.Toolbar.MoreTranslation">翻譯</sys:String>
+    <sys:String x:Key="S.Toolbar.MoreScreenshot">截圖</sys:String>
+    <sys:String x:Key="S.Toolbar.MoreOther">其他</sys:String>
+    <sys:String x:Key="S.Toolbar.InfoIcon">說明</sys:String>
     <sys:String x:Key="S.Toolbar.AutoTranslate">自動翻譯</sys:String>
     <sys:String x:Key="S.Toolbar.SaveScreenshot">儲存截圖</sys:String>
     <sys:String x:Key="S.Toolbar.SavePathInSettings">儲存位置可在設定中變更</sys:String>
@@ -689,16 +1010,147 @@
     <sys:String x:Key="S.Toolbar.MangaHintApplied">已套用漫畫直排模型</sys:String>
     <sys:String x:Key="S.Toolbar.MangaHintDownloading">漫畫直排模型下載中</sys:String>
     <sys:String x:Key="S.Toolbar.MangaHintNotInstalled">尚未安裝漫畫直排模型，可至設定下載</sys:String>
+    <sys:String x:Key="S.Toolbar.MangaHintOutdated">漫畫直排模型已更新，暫用預設模型，可至設定重新下載</sys:String>
     <sys:String x:Key="S.Realtime.MangaHintApplied">已套用漫畫直排模型（橫排為預設模型）</sys:String>
     <sys:String x:Key="S.Realtime.MangaHintNotInstalled">尚未安裝漫畫直排模型，可至設定下載（橫排為預設模型，不需要額外下載）</sys:String>
+    <sys:String x:Key="S.Realtime.MangaHintOutdated">漫畫直排模型已更新，暫用預設模型，可至設定重新下載</sys:String>
     <sys:String x:Key="S.Debug.DisplayScope">顯示範圍</sys:String>
     <sys:String x:Key="S.Debug.BoxDisplayScope">框線顯示範圍</sys:String>
     <sys:String x:Key="S.Debug.SourceOnly">僅原文</sys:String>
     <sys:String x:Key="S.Debug.SourceAndTranslation">原文與譯文</sys:String>
+    <sys:String x:Key="S.Debug.FilteredLegend">已過濾 {0} 組</sys:String>
     <!-- Two lines, one per half of the switch. xml:space is what keeps the break: without it XAML
          collapses the &#x0A; away and the two sentences run together. -->
     <sys:String x:Key="S.Debug.ScopeHint" xml:space="preserve">僅原文：框線只顯示於原文畫面&#x0A;原文與譯文：原文、譯文畫面皆顯示框線</sys:String>
-    <sys:String x:Key="S.Settings.CaptureFont">截圖翻譯字體</sys:String>
-    <sys:String x:Key="S.Settings.CaptureFontDefault">預設（依目標語言選擇）</sys:String>
-    <sys:String x:Key="S.Settings.CaptureFontHint">用於覆蓋在截圖上的譯文；缺少字形時會自動使用預設字體。</sys:String>
+
+    <!-- Recognition languages downloaded on demand: OcrLanguagePackCard, OcrLanguagePacksCard. -->
+    <sys:String x:Key="S.OcrPack.CyrillicLanguages">俄文和烏克蘭文</sys:String>
+    <sys:String x:Key="S.OcrPack.AskTitle">下載{0}辨識模型？</sys:String>
+    <sys:String x:Key="S.OcrPack.AskBody">辨識這個語言需要另外下載模型。{0}共用這個模型，只需下載一次。</sys:String>
+    <sys:String x:Key="S.OcrPack.AskBodySingle">辨識這個語言需要另外下載模型，只需下載一次。</sys:String>
+    <sys:String x:Key="S.OcrPack.Size">約 {0} MB</sys:String>
+    <sys:String x:Key="S.OcrPack.RowSize">{0} MB</sys:String>
+    <sys:String x:Key="S.OcrPack.Download">下載</sys:String>
+    <sys:String x:Key="S.OcrPack.Downloading">正在下載{0}辨識模型</sys:String>
+    <sys:String x:Key="S.Settings.OcrPacks">辨識語言</sys:String>
+    <sys:String x:Key="S.Settings.OcrPacksGeneral">通用模型</sys:String>
+    <sys:String x:Key="S.Settings.OcrPacksDedicated">語言專用模型</sys:String>
+    <sys:String x:Key="S.Settings.OcrPacksListSeparator">、</sys:String>
+    <sys:String x:Key="S.Settings.OcrPacksMissing">未下載 · {0}</sys:String>
+    <sys:String x:Key="S.Settings.OcrPacksDelete">刪除</sys:String>
+    <sys:String x:Key="S.Settings.Models">辨識模型</sys:String>
+    <sys:String x:Key="S.Settings.ModelsUsed">已下載 {0}</sys:String>
+    <sys:String x:Key="S.Settings.ModelsOpenFolder">開啟資料夾</sys:String>
+    <sys:String x:Key="S.Settings.NavServices">翻譯服務</sys:String>
+    <sys:String x:Key="S.Assets.Hint">此資料夾用於存放軟體使用的模型資源，包含 OCR 文字辨識模型與 AI 翻譯模型（LLM）。</sys:String>
+    <sys:String x:Key="S.Assets.Title">模型存放位置</sys:String>
+    <sys:String x:Key="S.Assets.OpenFolder">開啟資料夾</sys:String>
+    <sys:String x:Key="S.Assets.Change">變更位置</sys:String>
+    <sys:String x:Key="S.Assets.ResetDefault">改回預設位置</sys:String>
+    <sys:String x:Key="S.Assets.Used">已使用 {0} GB ・ {1} 槽剩餘空間：{2} GB</sys:String>
+    <sys:String x:Key="S.Assets.Free">{0} 槽剩餘空間：{1} GB</sys:String>
+    <sys:String x:Key="S.Assets.Unreachable">無法存取此位置。重新連接磁碟後，請重新啟動 OverTranslate。</sys:String>
+    <sys:String x:Key="S.Assets.WaitDownload">下載完成後可變更位置。</sys:String>
+    <sys:String x:Key="S.Assets.Changed">位置已變更</sys:String>
+    <sys:String x:Key="S.Assets.Moved">模型已移至指定位置</sys:String>
+    <sys:String x:Key="S.Assets.StoreUnreachable">模型存放位置無法存取。</sys:String>
+    <sys:String x:Key="S.Assets.ChooseTitle">變更模型存放位置</sys:String>
+    <sys:String x:Key="S.Assets.DefaultOption">預設位置</sys:String>
+    <sys:String x:Key="S.Assets.OtherOption">其他位置</sys:String>
+    <sys:String x:Key="S.Assets.CurrentTag">目前</sys:String>
+    <sys:String x:Key="S.Assets.Browse">瀏覽</sys:String>
+    <sys:String x:Key="S.Assets.PickFolder">選擇資料夾</sys:String>
+    <sys:String x:Key="S.Assets.Continue">繼續</sys:String>
+    <sys:String x:Key="S.Assets.WillCreate">建立於：{0}</sys:String>
+    <sys:String x:Key="S.Assets.Reuse">此資料夾已有模型，將沿用現有檔案。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.Invalid">路徑無效。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.Network">不支援網路位置。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.Cloud">不支援雲端同步資料夾。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.Fat">{0} 槽為 {1}，不支援超過 4 GB 的檔案。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.NoSpace">{0} 槽空間不足：需要 {1} GB，剩餘 {2} GB。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.NotWritable">無法寫入此資料夾。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.InsideCurrent">不可位於目前存放位置內。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.InsideInstall">不可位於安裝資料夾內。</sys:String>
+    <sys:String x:Key="S.Assets.Problem.InsideProgram">不可位於程式資料夾內。</sys:String>
+    <sys:String x:Key="S.Assets.ConfirmTitle">變更存放位置</sys:String>
+    <sys:String x:Key="S.Assets.ConfirmFrom">目前位置</sys:String>
+    <sys:String x:Key="S.Assets.ConfirmTo">新位置</sys:String>
+    <sys:String x:Key="S.Assets.ConfirmMove">移動 {0} GB 檔案期間，部分功能將暫時無法使用，完成後會自動重新啟動 OverTranslate。</sys:String>
+    <sys:String x:Key="S.Assets.ConfirmEmpty">目前尚無已下載的模型，無須搬移檔案，可直接變更存放位置。</sys:String>
+    <sys:String x:Key="S.Assets.ConfirmButton">變更位置</sys:String>
+    <sys:String x:Key="S.Assets.MovingTitle">正在移動模型</sys:String>
+    <sys:String x:Key="S.Assets.MovingTo">移至 {0}</sys:String>
+    <sys:String x:Key="S.Assets.MovingProgress">{0} GB / {1} GB</sys:String>
+    <sys:String x:Key="S.Assets.FailedTitle">無法移動模型</sys:String>
+    <sys:String x:Key="S.Assets.FailedBody">寫入 {0} 時發生錯誤，存放位置未變更。</sys:String>
+    <sys:String x:Key="S.Assets.Ok">確定</sys:String>
+    <!-- 即時翻譯：翻譯中調整模式 -->
+    <sys:String x:Key="S.Realtime.ProfilePanelHint">調整各翻譯區塊的模式設定</sys:String>
+    <sys:String x:Key="S.Realtime.BlockNumber">區塊 {0}</sys:String>
+    <sys:String x:Key="S.Realtime.BlockNumberSeparator" xml:space="preserve">、</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileSharedWith">與區塊 {0} 共用此模式</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileResetTitle">還原為範本？</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileResetConfirm">已修改的設定將還原為「{0}」範本的預設值。</sys:String>
+    <sys:String x:Key="S.Realtime.ProfileResetAction">還原</sys:String>
+    <!-- 詞彙表 (#228) -->
+    <sys:String x:Key="S.Glossary.Title">詞彙表</sys:String>
+    <sys:String x:Key="S.Glossary.CardHint">翻譯時優先使用指定詞彙，讓專有名詞保持一致</sys:String>
+    <sys:String x:Key="S.Glossary.None">不使用</sys:String>
+    <sys:String x:Key="S.Glossary.ListItem">{0}（{1}）</sys:String>
+    <sys:String x:Key="S.Glossary.Manage">管理</sys:String>
+    <sys:String x:Key="S.Glossary.Scope">該功能目前僅支援 AI 翻譯 (本地) 與 OpenAI 使用。</sys:String>
+    <sys:String x:Key="S.Glossary.New">新增</sys:String>
+    <sys:String x:Key="S.Glossary.Import">匯入</sys:String>
+    <sys:String x:Key="S.Glossary.NoLists">尚無詞彙表</sys:String>
+    <sys:String x:Key="S.Glossary.InUse">使用中</sys:String>
+    <sys:String x:Key="S.Glossary.Count">{0} 條</sys:String>
+    <sys:String x:Key="S.Glossary.Name">名稱</sys:String>
+    <sys:String x:Key="S.Glossary.Search">搜尋原文或譯文</sys:String>
+    <sys:String x:Key="S.Glossary.PasteMany">批次輸入</sys:String>
+    <sys:String x:Key="S.Glossary.Export">匯出</sys:String>
+    <sys:String x:Key="S.Glossary.Delete">刪除詞彙表</sys:String>
+    <sys:String x:Key="S.Glossary.PasteHelp">每行一條，原文與譯文以「=」分隔；也可直接從 Excel 等表格複製貼上。</sys:String>
+    <sys:String x:Key="S.Glossary.PasteLine">行</sys:String>
+    <sys:String x:Key="S.Glossary.Source">原文</sys:String>
+    <sys:String x:Key="S.Glossary.Target">譯文</sys:String>
+    <sys:String x:Key="S.Glossary.PasteAdd">加入</sys:String>
+    <sys:String x:Key="S.Glossary.Applies">此詞彙表僅在目標語言為「{0}」時套用。</sys:String>
+    <sys:String x:Key="S.Glossary.TargetLanguage">譯文語言</sys:String>
+    <sys:String x:Key="S.Glossary.Empty">尚無條目</sys:String>
+    <sys:String x:Key="S.Glossary.DeleteEntry">刪除項次</sys:String>
+    <sys:String x:Key="S.Glossary.DeleteTitle">刪除詞彙表</sys:String>
+    <sys:String x:Key="S.Glossary.DeleteConfirm">確定刪除「{0}」詞彙表嗎？</sys:String>
+    <sys:String x:Key="S.Glossary.DeleteAction">刪除</sys:String>
+    <sys:String x:Key="S.Glossary.Unnamed">未命名</sys:String>
+    <sys:String x:Key="S.Glossary.DefaultName">新詞彙表</sys:String>
+    <sys:String x:Key="S.Glossary.EntryCount">{0} / {1} 條</sys:String>
+    <sys:String x:Key="S.Glossary.Example">例：{0}</sys:String>
+    <sys:String x:Key="S.Glossary.ImportFilter">詞彙表 (*.tsv;*.csv;*.txt)|*.tsv;*.csv;*.txt|所有檔案 (*.*)|*.*</sys:String>
+    <sys:String x:Key="S.Glossary.ImportFailed">無法讀取「{0}」。</sys:String>
+    <sys:String x:Key="S.Glossary.ImportNothing">「{0}」中沒有可加入的條目。</sys:String>
+    <sys:String x:Key="S.Glossary.Imported">已匯入「{0}」：{1} 條。</sys:String>
+    <sys:String x:Key="S.Glossary.ExportFilter">詞彙表 (*.tsv)|*.tsv</sys:String>
+    <sys:String x:Key="S.Glossary.Exported">已匯出「{0}」。</sys:String>
+    <sys:String x:Key="S.Glossary.ExportFailed">無法寫入「{0}」。</sys:String>
+    <sys:String x:Key="S.Glossary.ProblemNoSeparator">格式錯誤：找不到「=」</sys:String>
+    <sys:String x:Key="S.Glossary.ProblemEmpty">格式錯誤：原文或譯文是空的</sys:String>
+    <sys:String x:Key="S.Glossary.ProblemTooLong">格式錯誤：超過 40 字</sys:String>
+    <sys:String x:Key="S.Glossary.Replaces">取代「{0}」</sys:String>
+    <sys:String x:Key="S.Glossary.PasteCount">可加入 {0} 條</sys:String>
+    <sys:String x:Key="S.Glossary.PasteSeparator">；</sys:String>
+    <sys:String x:Key="S.Glossary.PasteBad">{0} 行無法解析</sys:String>
+    <sys:String x:Key="S.Glossary.EmptyHint">於上方輸入後按 Enter 加入，或使用「批次輸入」。</sys:String>
+    <sys:String x:Key="S.Glossary.NoMatch">沒有符合「{0}」的條目</sys:String>
+    <sys:String x:Key="S.Glossary.MatchCount">符合 {0} 條</sys:String>
+    <sys:String x:Key="S.Glossary.AddEntry">加入</sys:String>
+    <sys:String x:Key="S.Glossary.Updated">已更新「{0}」</sys:String>
+    <sys:String x:Key="S.Glossary.Added">已加入 {0} 條</sys:String>
+    <sys:String x:Key="S.Glossary.Full">已達 {0} 條上限</sys:String>
+    <sys:String x:Key="S.Glossary.BatchTarget">加入「{0}」</sys:String>
+    <sys:String x:Key="S.Glossary.BatchPreviewEmpty">輸入或貼上後於此預覽。</sys:String>
+    <sys:String x:Key="S.Glossary.NewGlossary">新增詞彙表</sys:String>
+    <sys:String x:Key="S.Glossary.DeleteNamed">刪除「{0}」</sys:String>
+    <sys:String x:Key="S.Glossary.BatchConfirmTitle">部分內容格式錯誤</sys:String>
+    <sys:String x:Key="S.Glossary.BatchConfirmBody">{0} 行格式錯誤，將略過不加入；其餘 {1} 條會加入詞彙表。</sys:String>
+    <sys:String x:Key="S.Glossary.BatchConfirmBack">返回修改</sys:String>
 </ResourceDictionary>

@@ -1,4 +1,3 @@
-using System.Net;
 using System.Text.Json;
 using static OverTranslate.Translation.Lookup.LookupJson;
 

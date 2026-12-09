@@ -1,15 +1,17 @@
 ---
 name: git-release-overtranslate
-description: "Write OverTranslate GitHub release notes from the commits between two tags, for end users rather than developers. Two modes: A drafts the Traditional Chinese body for review, B renders the agreed body into the five-language release template as a file. Examples: \"整理 2.2.1-beta.1 到 2.2.1-beta.2 的更新內容\", \"幫我寫這個版本的發布說明\", \"內容確定了，產出最終版\""
+description: "Write OverTranslate GitHub release notes from the commits between two tags, for end users rather than developers. Three modes: A drafts the Traditional Chinese body for review, B renders the agreed body into the five-language release template as a file, C condenses the agreed notes into a Bahamut forum post in BBCode. Examples: \"整理 2.2.1-beta.1 到 2.2.1-beta.2 的更新內容\", \"幫我寫這個版本的發布說明\", \"內容確定了，產出最終版\", \"產生巴哈版\""
 ---
 
 # OverTranslate 發布說明
 
-從兩個 tag 之間的 commit 產出 GitHub Release 的內文。分兩趟走：先只寫繁體中文正文給使用者過目，改到定案，再一次產出五語系完整版。
+從兩個 tag 之間的 commit 產出 GitHub Release 的內文。分兩趟走：先只寫繁體中文正文給使用者過目，改到定案，再一次產出五語系完整版；需要時再把定稿濃縮成巴哈姆特文章。
 
 **這份內文是給一般使用者看的，不是給開發者看的。** 讀的人只想知道「更新後多了什麼、哪裡變好了」，不在乎怎麼做到的、為什麼會壞、什麼條件下才生效。commit 是開發者的語言，照著它寫一定太長、太技術；下面所有規則都是從這一點推出來的，拿不準時就回來問這一句。
 
 路徑都以 repo 根目錄為準。
+
+**不准寫入 GitHub Release。** 這個 skill 只產出文字與檔案，內文由使用者自己貼進 release。`gh` 只能拿來讀（`gh release view`），不得建立、編輯、刪除 release，也不得上傳或刪除 assets、改標題或 pre-release 標記。
 
 ## 判斷現在是 A 還是 B
 
@@ -17,6 +19,7 @@ description: "Write OverTranslate GitHub release notes from the commits between 
 |---|---|
 | 「整理 X 到 Y 的內容」「幫我寫發布說明」——第一次提到這個版本 | **A** |
 | 「就這樣」「沒問題了」「產出最終版」——正文已經討論過 | **B** |
+| 「產生巴哈版」「巴哈文章」——發布說明已定案 | **C** |
 
 同一個版本的 B 一定發生在 A 之後。使用者若直接要求最終版而正文還沒定案，先跑 A 讓他們看過。
 
@@ -28,7 +31,7 @@ description: "Write OverTranslate GitHub release notes from the commits between 
 python .codex/skills/git-release-overtranslate/collect.py 2.2.1-beta.1 2.2.1-beta.2
 ```
 
-印出三段：合併進來的 PR 分支、使用者看得到的 feat/fix commit、以及濾掉的數量。實測 190 個 commit 會收斂到 117 個：18 個是合併，另外 55 個是重構、測試、文件與內部量測工具。
+印出四段：合併進來的 PR 分支、外部貢獻者、使用者看得到的 feat/fix commit、以及濾掉的數量。實測 190 個 commit 會收斂到 117 個：18 個是合併，另外 55 個是重構、測試、文件與內部量測工具。
 
 合併分支那段是功能的天然分組——`feat/capture-toolbar-annotate` 底下二十幾個 commit 在發布說明裡就是「標記工具」一段。先看分支，再回頭用 commit 補細節。
 
@@ -96,11 +99,29 @@ git show <to-tag>:<檔案> | grep -n 'Visibility="Collapsed"'
 ## ◆ 截圖翻譯：新功能
 ## ◆ 設定頁：OpenAI 提示詞    ← 設定裡的東西冠上「設定頁：」
 ## ◆ 替換翻譯
-## ◇ 其他改善                ← 永遠最後一段
+## ◇ 其他改善                ← 功能段落的最後一段
+## ◇ 貢獻者                  ← 有外部貢獻者才加，見下
 ## ↓ 安裝 / 更新             ← 照抄不改
 ```
 
 `◆` 段落之間空一行，條列一律 `- `，不用巢狀。
+
+段落符號只能用 `◆`、`◇`（安裝章節的 `↓` 由樣板負責）。app 的更新視窗只把這兩個符號拆成藍色圖示，其他符號（`✦` 等）會變成白色標題文字的一部分；這份內文發布後，使用者手上的舊版 app 也會讀到，換符號沒辦法靠改程式補救。
+
+#### 外部貢獻者
+
+`collect.py` 的「外部貢獻者」段落有東西時，在 `◇ 其他改善` 之後加一段，一人一條，寫他的帳號、貢獻的功能名稱與 PR 編號：
+
+```
+## ◇ 貢獻者
+- @alkaid0000：翻譯區域預設（#430）
+```
+
+- 功能名稱和正文裡那條的反引號名稱一致，但這裡不加反引號；不寫「感謝」之類的客套話，段落標題本身就是致謝。
+- 同一個人貢獻多個 PR 就分多條。
+- 五個語系都要有這一段，帳號與 PR 編號照抄，只翻標題（Contributors／贡献者／貢献者／기여자）與功能名稱；冒號跟著各語系正文（中日全形「：」、英韓半形「: 」）。
+- 正式版要把整串 beta 期間的外部貢獻都列進來（`collect.py` 從上一個正式版跑起就會全部列出）。
+- 外部 PR 合併後又另開 PR 調整（例如 #430 之後補了 #440、#446），列的是他原本那個 PR。
 
 #### 句子怎麼寫
 
@@ -183,10 +204,49 @@ python .codex/skills/git-release-overtranslate/build.py \
 
 **只回報檔案路徑與一句話摘要，不要把整份內容印在對話裡。** 那是一份要複製貼上的長文，印出來只是讓使用者滾過去兩次。
 
+## 模式 C：巴哈姆特文章
+
+GitHub 的發布說明定案（通常是 B 之後）、使用者說「產生巴哈版」時，把同一版的內容改寫成巴哈姆特哈啦區的文章，格式是巴哈的 BBCode。
+
+**巴哈文章是重點摘要，不是發布說明的翻版。** 完整內容放在 GitHub，文章開頭就附連結；文章只挑讀者最在意的幾件事。
+
+### 1. 底稿
+
+用這一版已定案的繁中正文，不要回頭重讀 commit。正文還沒定案就先跑 A。
+
+### 2. 怎麼濃縮
+
+`bahamut-example.md` 收了使用者親手改過的定稿（2.12.0、2.13.0），格式與取捨都以它為準，**動筆前先讀它**。
+
+- **每個 `◆` 區塊縮成一個粗體標題加條列**：標題寫區塊名稱並以全形冒號結尾（例如 `即時翻譯 - 優化：`）；「其他」段標題不加冒號。
+- **新功能的重點條目用 `[b]名稱：[/b]說明`**，名稱取使用者記得住的短詞（`捲動跟隨：`、`自動文字大小：`），不用反引號。
+- **同一區塊的多條修正併成一句**：「改善 A、B，以及 C 的問題」。
+- **GitHub 用子項目列出的清單不要併掉**：例如三個預設模式，巴哈也逐項保留，只濃縮每項的說明。
+- **子項目用巢狀 `[ul]` 縮排**：父條目的 `[/li]` 之後直接開一層 `[ul]`，子項目放在裡面，`[/ul]` 關掉後再接下一個同層的 `[li]`（見範例的 2.13.0）。
+- **`◇ 其他改善` 只留使用者真的會注意到的**；錯誤訊息文案之類的小修正直接省略。
+- 句子沿用正文定稿的寫法，只做濃縮，不另寫新說法。
+- **不放 `◇ 貢獻者` 段落**。那是給 GitHub 用的（@ 帳號與 PR 連結只在 GitHub 有意義），巴哈文章直接省略。
+
+### 3. 固定結構
+
+照範例的順序與標籤，不要自己換：
+
+1. `[h2]OverTranslate <版本> 更新` 標題、分隔線
+2. 「完整更新內容可至 GitHub 查看：」加上該版 release 的網址（`https://github.com/Hon-Lu/OverTranslate/releases/tag/<版本>`）
+3. `[h3]重點摘要` 加分隔線，底下是各區塊
+4. `[h3]畫面預覽` 加分隔線，**底下只留一個空的 `[div][/div]`**，實機截圖由使用者自己貼，不要放圖片或佔位文字
+
+標籤一定要成對關閉：`[div]`、`[ul]`、`[li]`、`[b]`、`[h2]`、`[h3]`。
+
+### 4. 交出去
+
+整篇放在一個程式碼區塊裡印在對話中，讓使用者直接複製；底下用一兩句交代刻意省略的條目。不寫檔案。
+
 ## Gotchas
 
 - **commit 有的東西不代表使用者有**。做完又用旗標關掉的功能，在 `git log` 裡是十幾個 feat，在使用者手上不存在。`2.2.1-beta.2` 的「一般／介面」切換就是這樣——照著 commit 寫會宣傳一個打不開的功能，只有讀目標 tag 的原始碼才看得出來。
 - **`collect.py` 濾掉的是類型不是內容**。它擋 `chore:`／`test:`／`docs:`／`refactor:` 開頭與提到內部工具的 commit，但 `fix:` 一律留著——即使那條 fix 是修一個從沒發布過的功能，使用者根本沒遇過那個 bug。判斷還是你的事。
+- **外部貢獻者只從合併訊息抓**。`collect.py` 看的是「Merge pull request #N from <帳號>/<分支>」，帳號不是 `Hon-Lu` 就算外部貢獻。用 squash 或 rebase 合併的外部 PR 沒有這行，會漏掉；有疑慮時用 `gh pr list --state merged --search "merged:>=<起點日期>" --json number,author` 補查。
 - **合併分支數會比 PR 數多**。同一個 PR 分支若分兩次合併（例如 #151 與 #152 都是 `feat/ui-languages-zh-hans-ja-ko`），清單裡會出現兩列，是同一件事。
 - **`build.py` 輸出 LF**。樣板檔本身是 CRLF（照 repo 慣例），但貼進 GitHub release body 的內容用 CRLF 會在程式碼區塊裡多出空行，所以組檔時轉成 LF。
 - **樣板只有 `template.md` 一份**。要改安裝章節或加語言就改它，不要在對話裡重打——五段 CJK 樣板手抄一定會壞掉一個字，而且看起來完全正常。

@@ -87,8 +87,13 @@ public partial class RealtimeBlockWindow : Window
     // not change for as long as its window lives, so it is decided once, and every measurement and
     // every TextBlock below reads this same family.
     private readonly FontFamily _textFont;
+    // The weight that family is set in, decided once beside it for the same reasons.
+    private readonly FontWeight _textWeight;
     // Kept for vertical writing, which draws some punctuation differently by target language.
     private readonly string _targetLanguage;
+    // Whether a vertical block's translation is set downwards at all — see VerticalTargetLanguages.
+    // Fixed with the target, for the same reason the font is.
+    private readonly bool _setsDown;
 
     // The block the user drew, which is what the picture under this window is read from — every
     // grab, and every patch rectangle cut out of one, is in this rectangle's coordinates.
@@ -112,35 +117,60 @@ public partial class RealtimeBlockWindow : Window
     // CaptureUnderlyingRegion for why nothing may photograph the screen on its own any more.
     private readonly Func<System.Drawing.Rectangle, System.Drawing.Bitmap?> _grabUnderlying;
 
-    // Per session rather than per application: the colours are read once when the session starts and
-    // cannot change while it runs, because reaching the page that sets them means the shell window,
-    // which a running session has hidden. Frozen for the same reason the fixed brushes were — they
-    // are handed to every line of every rebuild and never mutated.
-    private readonly SolidColorBrush _scrimBrush;
-    private readonly SolidColorBrush _textBrush;
+    // The colours, set when the window is built and again whenever the running bar's 顯示外觀
+    // panel changes them (#355) — see ApplyAppearance. Frozen for the same reason the fixed brushes
+    // were: they are handed to every line of every rebuild and never mutated, only replaced.
+    private SolidColorBrush _scrimBrush;
+    private SolidColorBrush _textBrush;
 
-    // 顯示外觀 → 進階選項, both off unless the user asked for them. Held per session for the same
-    // reason the colours are: the page that sets them is behind a shell window this session hid.
+    // 顯示外觀 → 進階選項, both off unless the user asked for them. Changed with the colours.
     //
-    // With both off nothing here grabs the screen at all — see Rebuild. That is not merely a saving:
-    // the band is the predictable one of the two looks, and a window that does not photograph itself
-    // cannot bake its own translation into what it draws either.
-    private readonly bool _naturalBackground;
-    private readonly bool _sampleTextColor;
-    private readonly RealtimeBlockMode _mode;
+    // With both off the picture under the block is still read on every rebuild, but only to measure
+    // how far past their boxes the lines' edges reach so the band can cover them — see Rebuild and
+    // CoverOverhang. No colour is taken from it and nothing of it is drawn, so the band stays the
+    // predictable one of the two looks; and the read goes through the capture backend, which never
+    // holds this window (see CaptureUnderlyingRegion), so it cannot measure its own translation.
+    private bool _naturalBackground;
+    private bool _sampleTextColor;
+
+    // How far past their boxes the lines of the rebuild in progress run — see OverhangOf. Null
+    // outside a rebuild.
+    private Lazy<Dictionary<TranslatedBlock, System.Drawing.Rectangle>>? _overhangs;
+    // How the block's mode draws (ResolvedProfile.Layout): Auto draws each group as it was read, the other two every group
+    // their way. Changed under a running session by SetLayout.
+    private RealtimeBlockMode _mode;
+
+    // 譯文對齊, set with _mode and changed with it — see RealtimeSourceAlignment.For.
+    private RealtimeTextAlign _align;
 
     // Which way this block's source runs, as the user said in edit mode. It decides how the
     // translation is set here and how the frame was read upstream — see RealtimeTextOrientation.
     private readonly RealtimeTextOrientation _orientation;
 
-    // 顯示外觀 → 邊框, held per session like the colours. No fixed brush with the switch on means
-    // each group picks its own colour — see ApplyBorder.
-    private readonly bool _border;
-    private readonly SolidColorBrush? _fixedBorderBrush;
+    // 顯示外觀 → 邊框, changed with the colours. No fixed brush with the switch on means each group
+    // picks its own colour — see ApplyBorder.
+    private bool _border;
+    private SolidColorBrush? _fixedBorderBrush;
+
+    // 顯示外觀 → 文字大小, changed with the colours: the size every line is set at, or null
+    // for 自動 — see RealtimeFixedFontLayout for a line across and BuildVerticalLine for a column.
+    // A vertical block takes it too, lines across it included. A balloon on a comic page is cut
+    // close round its text, and a size picked larger than the page's lettering spreads the
+    // translation over more columns than the balloon has, onto the picture beside it. That is the
+    // reader's choice to make, and not one this window second-guesses by quietly going back to 自動.
+    private double? _fixedFontSize;
+
+    // Each translation box as drawn — a line's text and band or patch, or a panel group's rows and
+    // their one patch — for hiding one box when another window touches it. See ApplyCovers.
+    private List<FrameworkElement[]> _boxes = [];
+    private readonly RealtimeBoxCoverage _coverage = new();
+    private readonly WrappedTextMeasure _wrappedMeasure = new();
 
     private double _dpiX = 1.0;
     private double _dpiY = 1.0;
     private bool _isLoaded;
+    // 隱藏譯文: the words and their backgrounds withheld — see SetTranslationHidden.
+    private bool _translationHidden;
 
     // Published by Rebuild on the dispatcher and read by the refresh loop on its own thread, so it is
     // replaced wholesale rather than mutated. The generation beside it is what a finished batch of
@@ -157,6 +187,20 @@ public partial class RealtimeBlockWindow : Window
 
     private IReadOnlyList<TranslatedBlock> _lines = [];
 
+    // 自動's sizes, for as long as this window lives — see RealtimeTextSizes. A window is one block,
+    // and what it has shown is what the next line's size is steadied against.
+    private readonly RealtimeTextSizes _textSizes = new();
+
+    // The lines as they are laid out: _lines, with each height 自動 sizes from replaced by its
+    // settled one. Set by Rebuild and read by everything that sets type. What is erased and
+    // repaired still reads _lines — the boxes as recognition drew them — because a line's size
+    // being steadied does not move the ink that has to be covered.
+    private IReadOnlyList<TranslatedBlock> _layoutLines = [];
+
+    // The lines of _lines the last Rebuild left off the overlay, by index: the hidden ones nothing
+    // drawn covers. Written once per Rebuild and never changed after, because the refresh reads it.
+    private HashSet<int> _leftOut = [];
+
     /// <param name="grabUnderlying">
     /// Asks the session's capture backend for a screen rectangle. Required rather than optional:
     /// 進階選項 cannot be drawn without it, and a window that quietly fell back to reading the
@@ -171,6 +215,13 @@ public partial class RealtimeBlockWindow : Window
     /// How large the copy at <paramref name="displayLocation"/> is, as a fraction of the block — see
     /// <see cref="RealtimeBlockPlacement.CompareScale"/>. Ignored without a location: over the block
     /// itself the translation is always the block's size.
+    /// </param>
+    /// <param name="fixedFontSize">
+    /// The size 顯示外觀 → 文字大小 → 固定 asked for, in device-independent units; null for 自動.
+    /// </param>
+    /// <param name="align">
+    /// 譯文對齊 (<see cref="ResolvedProfile.Align"/>). Null is the value of the preset
+    /// <paramref name="mode"/> stands for, which draws every group as that mode always has.
     /// </param>
     public RealtimeBlockWindow(
         int regionId,
@@ -188,11 +239,18 @@ public partial class RealtimeBlockWindow : Window
         string? borderColor = null,
         RealtimeTextOrientation orientation = RealtimeTextOrientation.Horizontal,
         System.Drawing.Point? displayLocation = null,
-        double displayScale = 1.0)
+        double displayScale = 1.0,
+        double? fixedFontSize = null,
+        RealtimeTextAlign? align = null)
     {
         InitializeComponent();
+        // Shown again over a game after its source was covered (see the session controller's
+        // UpdateBlockVisibility), and showing must never take the focus from the game.
+        ShowActivated = false;
         _mode = mode;
+        _align = align ?? ResolvedProfile.ForLayout(mode).Align;
         _orientation = orientation;
+        _fixedFontSize = fixedFontSize;
         _border = border;
         _fixedBorderBrush = border && borderColor is not null
             ? Freeze(new SolidColorBrush(RealtimeSubtitleColors.Border(borderColor)))
@@ -220,7 +278,9 @@ public partial class RealtimeBlockWindow : Window
         _sampleTextColor = sampleTextColor;
         _latinSourceToCjkTarget = IsLatinToCjk(sourceLanguage, targetLanguage);
         _textFont = TranslatedTextFont.For(targetLanguage);
+        _textWeight = TranslatedTextFont.WeightFor(targetLanguage);
         _targetLanguage = targetLanguage;
+        _setsDown = VerticalTargetLanguages.SetsDown(targetLanguage);
         _textBrush = Freeze(new SolidColorBrush(RealtimeSubtitleColors.Text(textColor)));
         _scrimBrush = Freeze(new SolidColorBrush(
             RealtimeSubtitleColors.Scrim(scrimColor, scrimOpacity)));
@@ -242,6 +302,35 @@ public partial class RealtimeBlockWindow : Window
 
     public int RegionId { get; }
 
+    /// <summary>
+    /// Draws the words this window is showing again in a new look — 顯示外觀 changed from the
+    /// running bar (#355).
+    /// </summary>
+    /// <remarks>
+    /// In place rather than by building the window again, which is what the first version did and
+    /// what made a black band flash up under the translation on every change with 底色 at 自動. A new
+    /// window is a new handle, the capture's exclusion list changes with it, and the frames composed
+    /// under the old list are dropped — so the new window's first repair found no picture and fell
+    /// back to the band until the next refresh (see CaptureUnderlyingRegion). This window keeps its
+    /// handle, the list does not change, and the repair has a frame from the first draw.
+    /// </remarks>
+    public void ApplyAppearance(RealtimeBlockAppearance look)
+    {
+        _textBrush = Freeze(new SolidColorBrush(RealtimeSubtitleColors.Text(look.TextColor)));
+        _scrimBrush = Freeze(new SolidColorBrush(RealtimeSubtitleColors.Scrim(look.ScrimColor, look.ScrimOpacity)));
+        _naturalBackground = look.NaturalBackground;
+        _sampleTextColor = look.SampleTextColor;
+        _border = look.Border;
+        _fixedBorderBrush = look.Border && look.BorderColor is not null
+            ? Freeze(new SolidColorBrush(RealtimeSubtitleColors.Border(look.BorderColor)))
+            : null;
+        _fixedFontSize = look.FixedFontSize;
+
+        if (!_isLoaded) return;
+        Rebuild();
+        UpdateNaturalRefreshTimer();
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
@@ -257,6 +346,71 @@ public partial class RealtimeBlockWindow : Window
         // WDA_EXCLUDEFROMCAPTURE so the loop would not read its own translation back; keeping the
         // overlays out of the frame is now the capture backend's job and only the backend's, which is
         // why a session cannot start on a source that has not proved it (#105).
+    }
+
+    /// <summary>
+    /// Draws the groups the way the block's mode now says — after its mode was changed or deleted
+    /// on the page while the session runs. The lines on screen are drawn again at once; the session
+    /// reads the block again beside it, unless only 譯文對齊 changed.
+    /// </summary>
+    public void SetLayout(RealtimeBlockMode layout, RealtimeTextAlign align)
+    {
+        if (_mode == layout && _align == align) return;
+        _mode = layout;
+        _align = align;
+
+        if (!_isLoaded) return;
+        Rebuild();
+    }
+
+    /// <summary>
+    /// Outlines the block and names it in its corner — while the running bar's 模式 panel is open, so
+    /// the user can tell which block 區塊 2 is. The block being tuned is outlined in full, the others
+    /// faintly. Null takes the marker away.
+    /// </summary>
+    public void SetMarker(string? name, bool selected)
+    {
+        if (name is null)
+        {
+            Marker.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        MarkerText.Text = name;
+        Marker.Opacity = selected ? 1 : 0.5;
+        Marker.BorderThickness = new Thickness(selected ? 2 : 1);
+        Marker.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Takes the translation and its background off the screen, or puts them back (隱藏譯文). The
+    /// lines go on arriving and being laid out while hidden, so showing them again is immediate and
+    /// shows the latest ones — see <see cref="Services.Realtime.RealtimeTranslationHiding"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>The two canvases, not the window. Hiding the window would take it off the capture's
+    /// exclusion list, and a change to that list costs the session the frame it was about to read,
+    /// once on the way out and once on the way back (see RefreshOverlayHandles). The handle stays
+    /// visible and empty to the eye; to the capture nothing has changed.</para>
+    ///
+    /// <para>Hidden rather than Collapsed: the elements keep their layout, so the coverage the
+    /// window-capture path measures from them (ApplyCovers) is the same as when they show. The
+    /// marker stays: it is only up while the 模式 panel is open, and that panel is the user asking to
+    /// see where the blocks are.</para>
+    ///
+    /// <para>The background repair is the one thing that stops: it re-reads the picture under each
+    /// patch to keep it current, and a patch nobody can see does not need to be current. It starts
+    /// again on the way back and catches up on its first pass.</para>
+    /// </remarks>
+    public void SetTranslationHidden(bool hidden)
+    {
+        if (_translationHidden == hidden) return;
+        _translationHidden = hidden;
+
+        var visibility = hidden ? Visibility.Hidden : Visibility.Visible;
+        ScrimCanvas.Visibility = visibility;
+        TextCanvas.Visibility = visibility;
+        UpdateNaturalRefreshTimer();
     }
 
     public void SetLines(IReadOnlyList<TranslatedBlock> lines)
@@ -275,16 +429,70 @@ public partial class RealtimeBlockWindow : Window
         }
     }
 
+    /// <summary>
+    /// The windows of other applications over the source now, in physical pixels: hides each
+    /// translation box one of them touches and shows each one none of them does. Returns how many
+    /// boxes changed. Nothing is drawn again and nothing is read again — a box is only hidden or
+    /// shown, and only when its state changes. See RealtimeBoxCoverage.
+    /// </summary>
+    public int ApplyCovers(IReadOnlyList<System.Drawing.Rectangle> covers)
+    {
+        var changes = _coverage.Covered(covers, MeasureBoxes);
+        foreach (var (index, hidden) in changes) SetBoxVisible(index, !hidden);
+        return changes.Count;
+    }
+
+    /// <summary>How many of this window's translation boxes are hidden under another window.</summary>
+    public int CoveredBoxes => _coverage.HiddenCount;
+
+    /// <summary>
+    /// Each box's elements as the screen shows them, in physical pixels. Taken from the drawn
+    /// elements themselves rather than worked out again from the lines, so a scaled 對照顯示 copy,
+    /// a tilted line and a patch's feathered edge all count exactly where they are. Laid out first:
+    /// a box can have been drawn a moment ago.
+    /// </summary>
+    private IReadOnlyList<IReadOnlyList<System.Drawing.Rectangle>> MeasureBoxes()
+    {
+        UpdateLayout();
+        return [.. _boxes.Select(box => (IReadOnlyList<System.Drawing.Rectangle>)[.. box
+            .Where(element => element.ActualWidth > 0 && element.ActualHeight > 0)
+            .Select(element => ToPhysical(
+                element.TransformToAncestor(this).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight)),
+                _dpiX, _dpiY, _displayBounds.Location))])];
+    }
+
+    private void SetBoxVisible(int index, bool visible)
+    {
+        if (index >= _boxes.Count) return;
+        foreach (var element in _boxes[index])
+            element.Visibility = visible ? Visibility.Visible : Visibility.Hidden;
+    }
+
+    /// <summary>A rectangle in this window's device-independent units, on the screen in physical pixels.</summary>
+    internal static System.Drawing.Rectangle ToPhysical(Rect inWindow, double dpiX, double dpiY, System.Drawing.Point origin)
+    {
+        var left = (int)Math.Floor(inWindow.Left * dpiX);
+        var top = (int)Math.Floor(inWindow.Top * dpiY);
+        var right = (int)Math.Ceiling(inWindow.Right * dpiX);
+        var bottom = (int)Math.Ceiling(inWindow.Bottom * dpiY);
+        return new System.Drawing.Rectangle(origin.X + left, origin.Y + top, right - left, bottom - top);
+    }
+
     // A pixel of movement is below what anyone can see and well inside recognition's own precision.
     private const double SamePositionTolerance = 2.0;
 
-    private static bool LooksIdentical(IReadOnlyList<TranslatedBlock> current, IReadOnlyList<TranslatedBlock> next)
+    private bool LooksIdentical(IReadOnlyList<TranslatedBlock> current, IReadOnlyList<TranslatedBlock> next)
     {
         if (current.Count != next.Count) return false;
 
         for (int i = 0; i < current.Count; i++)
         {
-            if (!string.Equals(current[i].TranslatedText, next[i].TranslatedText, StringComparison.Ordinal))
+            // What a hidden line says is not on screen, so a timer ticking over in one is no reason
+            // to draw the others again — unless it is drawn after all (see Rebuild). Where it is
+            // still counts: it is the room beside them.
+            if (current[i].Hidden != next[i].Hidden) return false;
+            if ((!next[i].Hidden || !_leftOut.Contains(i)) &&
+                !string.Equals(current[i].TranslatedText, next[i].TranslatedText, StringComparison.Ordinal))
                 return false;
 
             var a = current[i].Bounds;
@@ -313,14 +521,55 @@ public partial class RealtimeBlockWindow : Window
         double canvasWidth = _sourceBounds.Width / _dpiX;
         double canvasHeight = _sourceBounds.Height / _dpiY;
 
-        // Grabbed only if something is going to read it. With 進階選項 off this window draws from the
-        // two colours alone, exactly as it did before those switches existed.
-        using var frame = _naturalBackground || _sampleTextColor
-            ? CaptureUnderlyingRegion()
-            : null;
+        // Grabbed whatever 進階選項 says. With both switches off the band is still drawn in the two
+        // colours alone — no colour is read off this frame and none of it is pasted anywhere — but it
+        // is what the band is measured against: an edge drawn round a line lies outside the box the
+        // line was read in, and a band sized from the box left it showing (see CoverOverhang). Null
+        // is as ordinary here as anywhere else (see CaptureUnderlyingRegion), and the band is then
+        // sized from the boxes alone, as it always was.
+        using var frame = CaptureUnderlyingRegion();
 
-        foreach (var visual in BuildVisuals(canvasWidth, canvasHeight, frame))
+        // 固定 has no use for it: the size is the reader's, and the boxes stay as they were read.
+        _layoutLines = _fixedFontSize is null
+            ? _textSizes.Settle(_lines, _orientation == RealtimeTextOrientation.Vertical)
+            : _lines;
+        LogSteadiedHeights();
+
+        // Measured once for every block, and only if a band asks — see OverhangOf.
+        _overhangs = new Lazy<Dictionary<TranslatedBlock, System.Drawing.Rectangle>>(() => MeasureOverhangs(frame));
+
+        // The hidden lines are left out (TranslatedBlock.Hidden) — except one that something drawn
+        // would cover. A band set as a subtitle is as wide as its translation, and reaches across
+        // whatever sits beside its line; with the line beside it drawn too, the later of the two is
+        // on top, and a number to the right of a sentence was read as its own box over the band.
+        // Left out, it would be under the band with nothing over it, and the reader would lose the
+        // very number the hiding was meant to leave on show. So it is drawn as it always was.
+        // Covered means covered enough that it could no longer be read (see HidesRow): a box that
+        // only reaches into the margin of the row below leaves that row's figures as they are.
+        // A line with no place on the page (DrawableBox) is left out the same way, so the repair
+        // under the bands is not asked to erase it either.
+        HashSet<int> leftOut = [.. Enumerable.Range(0, _lines.Count)
+            .Where(index => _lines[index].Hidden || !DrawableBox.Holds(_lines[index]))];
+        var visuals = BuildVisuals(canvasWidth, canvasHeight, frame, leftOut).ToList();
+        if (leftOut.Count > 0)
         {
+            var covered = leftOut.Where(index => visuals.Any(visual => Covers(visual, _lines[index]))).ToList();
+            if (covered.Count > 0)
+            {
+                leftOut.ExceptWith(covered);
+                visuals = BuildVisuals(canvasWidth, canvasHeight, frame, leftOut).ToList();
+            }
+        }
+        // Read by the refresh off this thread, so it is handed a set nothing changes afterwards.
+        Volatile.Write(ref _leftOut, leftOut);
+
+        var boxes = new List<List<FrameworkElement>>();
+        foreach (var visual in visuals)
+        {
+            if (visual.JoinsPrevious && boxes.Count > 0) boxes[^1].Add(visual.Text);
+            else boxes.Add([visual.Text]);
+            if (visual.Background is { } drawnBackground) boxes[^1].Add(drawnBackground);
+
             TextCanvas.Children.Add(visual.Text);
             if (visual.Background is not { } background) continue;
             ScrimCanvas.Children.Add(background);
@@ -332,19 +581,53 @@ public partial class RealtimeBlockWindow : Window
                 patches.Add(new NaturalPatchVisual(background, visual.PatchBounds, visual.Replate));
         }
 
+        // Holds this rebuild's frame, which is disposed on the way out.
+        _overhangs = null;
         Volatile.Write(ref _naturalPatches, [.. patches]);
+
+        // Under the windows already known to be over the source, so a translation that arrives
+        // while its place is covered is drawn hidden rather than flashing up until the next look.
+        _boxes = [.. boxes.Select(box => box.ToArray())];
+        foreach (var index in _coverage.Redrawn(_boxes.Count, MeasureBoxes)) SetBoxVisible(index, false);
 
         // A new set of patches has to be painted once before there is anything to compare against.
         Volatile.Write(ref _lastRefreshPrint, null);
     }
 
     /// <summary>
+    /// Which heights 自動 was handed and which it sized from, for the lines where the two differ.
+    /// </summary>
+    /// <remarks>
+    /// A report of text changing size cannot be read off a log that holds only the boxes: they say
+    /// what was measured, and the question is what was drawn. Heights and nothing else — the text
+    /// they belong to stays out of it — and Debug, which the shipped configuration drops.
+    /// </remarks>
+    private void LogSteadiedHeights()
+    {
+        if (!Log.IsDebugEnabled || ReferenceEquals(_layoutLines, _lines)) return;
+
+        static double Height(TranslatedBlock line) =>
+            line.FontGlyphHeight ?? line.RenderGlyphHeight
+            ?? (line.SourceLineBounds is { Count: > 0 } rows ? rows[0].Height : line.Bounds.Height);
+
+        var moved = _lines.Zip(_layoutLines)
+            .Where(pair => !ReferenceEquals(pair.First, pair.Second))
+            .Select(pair => FormattableString.Invariant($"{Height(pair.First):0.#}>{Height(pair.Second):0.#}"))
+            .ToList();
+        Log.Debug("Realtime block {Region} steadied {Moved} of {Lines} line heights: {Heights}",
+            RegionId, moved.Count, _lines.Count, string.Join(' ', moved));
+    }
+
+    /// <summary>
     /// One line's background patch and translated text, kept in separate layers. A panel row after
     /// the first carries no background: its group's first row draws one patch for all of them.
     /// </summary>
+    /// <param name="JoinsPrevious">
+    /// A panel row after the first: one box with the rows before it, under their shared patch.
+    /// </param>
     private readonly record struct LineVisual(
         Border? Background, Border Text, System.Drawing.Rectangle PatchBounds,
-        Func<CaptureBubbleBackdrop, System.Windows.Media.Brush?>? Replate = null);
+        Func<CaptureBubbleBackdrop, System.Windows.Media.Brush?>? Replate = null, bool JoinsPrevious = false);
 
     /// <param name="Replate">
     /// How a vertical line's plate is painted again from a new repair; null for a patch that is a
@@ -369,8 +652,15 @@ public partial class RealtimeBlockWindow : Window
     private SolidColorBrush BorderBrushFor(TranslatedBlock line) =>
         _fixedBorderBrush ?? Freeze(new SolidColorBrush(RealtimeSubtitleColors.RandomBorder(line.OriginalText)));
 
+    /// <param name="alignment">
+    /// 譯文對齊 on this group — see <see cref="RealtimeSourceAlignment.For"/>. Null, or centred, is
+    /// the band as it has always been set: round the source's centre. Left, the band keeps the
+    /// source's left edge and grows to the right, and the text in it keeps to that side.
+    /// Ignored on a tilted card, which is set along its own margin.
+    /// </param>
     private LineVisual? BuildLine(
-        TranslatedBlock line, double canvasWidth, double canvasHeight, System.Drawing.Bitmap? frame, System.Drawing.Bitmap? repairedFrame)
+        TranslatedBlock line, double canvasWidth, double canvasHeight, System.Drawing.Bitmap? frame, System.Drawing.Bitmap? repairedFrame,
+        SourceAlignment? alignment = null)
     {
         if (line.Tilt is { } tilt)
             return BuildTiltedLine(line, tilt, canvasWidth, canvasHeight, frame, repairedFrame);
@@ -415,18 +705,48 @@ public partial class RealtimeBlockWindow : Window
         // untidy — the part past the edge is not rendered at all. Only the wrapped fallback below
         // needs it; a single line is bounded by its source's own height long before it gets close.
         double maxTextHeight = Math.Max(lineHeight, canvasHeight - ScrimPaddingY * 2);
-        var typeface = new Typeface(_textFont, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var typeface = new Typeface(_textFont, FontStyles.Normal, _textWeight, FontStretches.Normal);
 
         double textWidth;
         double textHeight;
         // A grouped block wraps by definition; a single source line only wraps when it has run out
         // of every other way to stay whole, which the branch below decides.
         bool wrapped = isGrouped;
-        if (isGrouped)
+        if (_fixedFontSize is { } fixedSize)
+        {
+            // 固定: the size is the user's and width is bought back by wrapping, with shrinking only
+            // once the wrapped text would run past the block — see RealtimeFixedFontLayout. The
+            // cover below still takes the larger of the source and the text, so a size smaller
+            // than the source leaves the band as tall as the line it hides, and a larger one grows
+            // it round the source's centre, kept inside the block.
+            var fit = isGrouped
+                ? RealtimeFixedFontLayout.Group(
+                    fixedSize, Math.Max(sourceWidth, 20), maxWidth, maxTextHeight, MinFontSize,
+                    (size, width) => Measure(line.TranslatedText, typeface, size, width))
+                : RealtimeFixedFontLayout.Line(
+                    fixedSize, maxWidth, maxTextHeight, MinFontSize,
+                    (size, width) => Measure(line.TranslatedText, typeface, size, width));
+            fontSize = fit.FontSize;
+            wrapped = fit.Wrapped;
+            textWidth = fit.TextWidth;
+            textHeight = fit.TextHeight;
+        }
+        else if (isGrouped)
         {
             // Keep the group's own width and let the translation wrap inside it, shrinking only if
             // wrapping alone cannot make it fit the source's height.
             textWidth = Math.Min(maxWidth, Math.Max(sourceWidth, 20));
+
+            // Starting from the size one of its rows would be set at on its own — the same hold a
+            // single line is under below, measured against a row rather than the whole group. A
+            // group used to start from the font scale's own preference, which nothing held back, so
+            // a sentence that ran to two or three rows came out a size up from the one-row
+            // sentence before it: 26–27px against 22–24 over one 30px dialogue typeface, with the
+            // application itself. One row or three, it is the same type on screen.
+            var rowHeights = line.SourceLineBounds!.Select(row => row.Height / _dpiY).Order().ToList();
+            double rowLineHeight = Math.Min(rowHeights[rowHeights.Count / 2], fontGlyphHeight * LineHeightRatio);
+            fontSize = Math.Max(MinFontSize, Math.Min(fontSize, rowLineHeight * MaxHeightOverSource / LineHeightRatio));
+
             fontSize = FitWrapped(line.TranslatedText, typeface, fontSize, textWidth, sourceHeight);
             textHeight = Measure(line.TranslatedText, typeface, fontSize, textWidth).Height;
         }
@@ -494,7 +814,7 @@ public partial class RealtimeBlockWindow : Window
 
         // The scrim covers the source, so it grows around the source's own centre — horizontally as
         // well as vertically — rather than hanging off its top-left corner.
-        double scrimLeft = RealtimeBandPlacement.Left(left, sourceWidth, scrimWidth, canvasWidth);
+        double scrimLeft = RealtimeBandPlacement.Left(left, sourceWidth, scrimWidth, canvasWidth, alignment, ScrimPaddingX);
         double scrimTop = Math.Clamp(
             coverage.Y / _dpiY + coverage.Height / _dpiY / 2 - scrimHeight / 2,
             0, Math.Max(0, canvasHeight - scrimHeight));
@@ -533,6 +853,11 @@ public partial class RealtimeBlockWindow : Window
             }
         }
 
+        // Grown before the bounds are taken: a band that falls back from the repair is still
+        // repainted from those bounds by the refresh, and has to be the same rectangle as they are.
+        if (naturalBrush is null)
+            (patchLeft, patchTop, patchWidth, patchHeight) = CoverOverhang(
+                OverhangOf(line), patchLeft, patchTop, patchWidth, patchHeight, canvasWidth, canvasHeight);
         var patchBounds = ToPhysicalPatchBounds(patchLeft, patchTop, patchWidth, patchHeight);
 
         var background = new Border
@@ -563,7 +888,7 @@ public partial class RealtimeBlockWindow : Window
                 Text = line.TranslatedText,
                 FontFamily = _textFont,
                 FontSize = fontSize,
-                FontWeight = FontWeights.SemiBold,
+                FontWeight = _textWeight,
                 Foreground = foreground,
                 TextWrapping = wrapped ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 // Never trimmed. A line that cannot fit on one line has already been switched to
@@ -582,10 +907,23 @@ public partial class RealtimeBlockWindow : Window
                 // One line is centred as text; a wrapped one is centred as a block, with its own
                 // lines still starting at the same left edge. A paragraph with every line centred is
                 // a poster, and this is something the reader has to get through at speed.
-                TextAlignment = wrapped ? TextAlignment.Left : TextAlignment.Center,
-                HorizontalAlignment = wrapped
-                    ? System.Windows.HorizontalAlignment.Center
-                    : System.Windows.HorizontalAlignment.Stretch,
+                //
+                // Read right to left, the lines start at the same right edge instead: Left is the
+                // start of a line, and a TextBlock set right to left mirrors it (TextDirection).
+                //
+                // Set against the source's left edge (譯文對齊), the text keeps to that side of the
+                // box, one line or several, its lines starting at the same edge as ever.
+                TextAlignment = wrapped || alignment is SourceAlignment.Left
+                    ? TextAlignment.Left
+                    : TextAlignment.Center,
+                FlowDirection = TextDirection.Of(line.TranslatedText, _targetLanguage),
+                HorizontalAlignment = alignment switch
+                {
+                    SourceAlignment.Left => System.Windows.HorizontalAlignment.Left,
+                    _ => wrapped
+                        ? System.Windows.HorizontalAlignment.Center
+                        : System.Windows.HorizontalAlignment.Stretch,
+                },
             })
         };
 
@@ -627,13 +965,32 @@ public partial class RealtimeBlockWindow : Window
         double fontGlyphHeight = GetFontGlyphHeight(line, boxHeight);
         double fontSize = SourceFontScale.Calculate(fontGlyphHeight, _latinSourceToCjkTarget);
         // A single line is held to the height of the line it replaces, as a level one is.
-        if (!isGrouped)
+        if (!isGrouped && _fixedFontSize is null)
             fontSize = Math.Max(MinFontSize, Math.Min(fontSize, fontGlyphHeight * MaxHeightOverSource));
 
-        var typeface = new Typeface(_textFont, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var typeface = new Typeface(_textFont, FontStyles.Normal, _textWeight, FontStretches.Normal);
         double textWidth = Math.Max(20, boxWidth);
         bool wrapped = isGrouped;
-        if (!isGrouped)
+        if (_fixedFontSize is { } fixedSize)
+        {
+            // 固定, on the same ladder a level line climbs — see RealtimeFixedFontLayout — with the
+            // card's line length as the width to wrap at. Only the size and whether it wraps are
+            // taken from it: the box below stays the card's full width either way, because the band
+            // is set against the card's margin and has to reach across the comment it covers, which
+            // a box narrowed to the text would not. The room is the block, as for a level line,
+            // since a tilted band is not held inside the window and anything past it is not drawn.
+            double room = Math.Max(boxHeight, canvasHeight - ScrimPaddingY * 2);
+            var fit = isGrouped
+                ? RealtimeFixedFontLayout.Group(
+                    fixedSize, textWidth, textWidth, room, MinFontSize,
+                    (size, width) => Measure(line.TranslatedText, typeface, size, width))
+                : RealtimeFixedFontLayout.Line(
+                    fixedSize, textWidth, room, MinFontSize,
+                    (size, width) => Measure(line.TranslatedText, typeface, size, width));
+            fontSize = fit.FontSize;
+            wrapped = fit.Wrapped;
+        }
+        else if (!isGrouped)
         {
             // One line stays one line while it can, shrinking to the readability floor first — a
             // wrap inside the height of one line is two lines cut in half.
@@ -642,7 +999,7 @@ public partial class RealtimeBlockWindow : Window
                 fontSize = Math.Max(MinFontSize, fontSize * textWidth / measured);
             wrapped = Measure(line.TranslatedText, typeface, fontSize, null).Width > textWidth;
         }
-        if (wrapped)
+        if (wrapped && _fixedFontSize is null)
             fontSize = FitWrapped(line.TranslatedText, typeface, fontSize, textWidth, boxHeight * MaxHeightOverSource);
         double textHeight = Measure(line.TranslatedText, typeface, fontSize, wrapped ? textWidth : null).Height;
 
@@ -729,15 +1086,19 @@ public partial class RealtimeBlockWindow : Window
                 Text = line.TranslatedText,
                 FontFamily = _textFont,
                 FontSize = fontSize,
-                FontWeight = FontWeights.SemiBold,
+                FontWeight = _textWeight,
                 Foreground = foreground,
                 TextWrapping = wrapped ? TextWrapping.Wrap : TextWrapping.NoWrap,
                 TextTrimming = TextTrimming.None,
                 VerticalAlignment = VerticalAlignment.Center,
                 // Against the card's margin, where its lines begin: a comment on a card is set
-                // ragged right, and the box's left edge is that margin.
+                // ragged right, and the box's left edge is that margin. A translation read right to
+                // left starts at the other margin, the box's right edge, and is ragged left.
                 TextAlignment = TextAlignment.Left,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                HorizontalAlignment = TextDirection.IsRightToLeft(line.TranslatedText, _targetLanguage)
+                    ? System.Windows.HorizontalAlignment.Right
+                    : System.Windows.HorizontalAlignment.Left,
+                FlowDirection = TextDirection.Of(line.TranslatedText, _targetLanguage),
             })
         };
         Canvas.SetLeft(text, bandLeft);
@@ -746,17 +1107,23 @@ public partial class RealtimeBlockWindow : Window
         return new LineVisual(background, text, patchBounds);
     }
 
+    /// <param name="leftOut">The lines not drawn, by index — see Rebuild.</param>
     private IEnumerable<LineVisual> BuildVisuals(
-        double canvasWidth, double canvasHeight, System.Drawing.Bitmap? frame)
+        double canvasWidth, double canvasHeight, System.Drawing.Bitmap? frame, IReadOnlySet<int> leftOut)
     {
-        using var repairedFrame = _naturalBackground ? RepairNaturalFrame(frame, _lines) : null;
+        using var repairedFrame = _naturalBackground ? RepairNaturalFrame(frame, Drawn(_lines, leftOut)) : null;
         // Read out of the repair once, and only when a column is about to ask for a plate.
         var backdrop = new Lazy<CaptureBubbleBackdrop?>(() =>
             repairedFrame is null ? null : CaptureBubbleBackdrop.FromRepaired(repairedFrame));
-        var typeface = new Typeface(_textFont, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
-        foreach (var block in _lines)
+        var typeface = new Typeface(_textFont, FontStyles.Normal, _textWeight, FontStretches.Normal);
+        for (int lineIndex = 0; lineIndex < _layoutLines.Count; lineIndex++)
         {
+            var block = _layoutLines[lineIndex];
+            // Left as it is on screen — see TranslatedBlock.Hidden and Rebuild. Only here: everything
+            // above and every neighbour's room below still counts it.
+            if (leftOut.Contains(lineIndex)) continue;
             if (string.IsNullOrWhiteSpace(block.TranslatedText)) continue;
+            if (!DrawableBox.Holds(block)) continue;
 
             // RunsAcross is the reading stage saying this block is horizontal writing that happened
             // to be on a vertical page — a name plate, a caption box, a scene label. It falls
@@ -767,8 +1134,14 @@ public partial class RealtimeBlockWindow : Window
                 // about lines that run across — one wraps a paragraph into rows, the other fits a
                 // band to the row it replaces — and neither question exists for a column. What the
                 // mode still decides for a vertical block is upstream, in how the frame was read.
-                if (BuildVerticalLine(block, canvasWidth, canvasHeight, frame, repairedFrame, backdrop) is { } column)
-                    yield return column;
+                //
+                // Which way the translation then runs is the target's: one not written downwards
+                // is set across in the column's place (#315, VerticalTargetLanguages).
+                var column = _setsDown
+                    ? BuildVerticalLine(block, canvasWidth, canvasHeight, frame, repairedFrame, backdrop)
+                    : BuildAcrossInColumnsLine(block, canvasWidth, canvasHeight, frame, repairedFrame, backdrop);
+                if (column is { } drawn)
+                    yield return drawn;
             }
             else if (block.Tilt is not null)
             {
@@ -778,47 +1151,128 @@ public partial class RealtimeBlockWindow : Window
                 if (BuildLine(block, canvasWidth, canvasHeight, frame, repairedFrame) is { } tilted)
                     yield return tilted;
             }
-            else if (_mode == RealtimeBlockMode.Panel)
+            // 自動 says group by group what it took each for; a block set to one mode reads every
+            // group as that mode. A group 自動 left unmarked is drawn as a line, like 字幕.
+            else if ((_mode == RealtimeBlockMode.Auto ? block.ReadAs : _mode) == RealtimeBlockMode.Panel)
             {
-                double fontSize = Math.Max(1, Math.Min(
-                    SourceFontScale.Calculate(GetFontGlyphHeight(block, block.Bounds.Height / _dpiY),
-                        _latinSourceToCjkTarget),
-                    (block.SourceLineBounds ?? [block.Bounds]).Min(r => r.Height) / _dpiY / LineHeightRatio));
+                var alignment = RealtimeSourceAlignment.For(_align, RealtimeBlockMode.Panel, block.SourceLineBounds);
+                double fontGlyphHeight = GetFontGlyphHeight(block, block.Bounds.Height / _dpiY);
+                IReadOnlyList<Rect> sourceRows = block.SourceLineBounds ?? [block.Bounds];
+                double fontSize = _fixedFontSize ?? Math.Max(1, Math.Min(
+                    SourceFontScale.Calculate(fontGlyphHeight, _latinSourceToCjkTarget),
+                    sourceRows.Min(row => PanelRowRoom(row, block, sourceRows, fontGlyphHeight)) / LineHeightRatio));
                 var rows = RealtimePanelLines.Split(block,
-                    text => new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                    text => new FormattedText(text, CultureInfo.CurrentCulture, TextDirection.Of(text, _targetLanguage),
                         typeface, fontSize, Brushes.Black, _dpiY).WidthIncludingTrailingWhitespace * _dpiX,
-                    RealtimePanelLines.AvailableWidths(block, _lines));
+                    RealtimePanelLines.AvailableWidths(block, _layoutLines, alignment), alignment);
                 if (rows.Count == 1 && rows[0].SourceLineBounds is { Count: > 1 })
                 {
-                    if (BuildLine(block, canvasWidth, canvasHeight, frame, repairedFrame) is { } fallback) yield return fallback;
+                    if (BuildLine(block, canvasWidth, canvasHeight, frame, repairedFrame, alignment) is { } fallback) yield return fallback;
                     continue;
                 }
-                // Keep one font size across the paragraph, including uneven row widths.
-                foreach (var row in rows)
+                // 固定 keeps the size and gives up the rows instead: one row too long for the source
+                // row it sits on would otherwise shrink the whole paragraph — the very thing the
+                // reader turned 自動 off to stop. The group drawn as one wrapped block is what a
+                // panel that cannot be split falls back to anyway, and it is set at the fixed size.
+                //
+                // A row too short for the size is not by itself a reason to give the rows up:
+                // interface text is often set in rows barely taller than its letters, and over a
+                // menu each of those becoming a band centred on its source moved every short item
+                // off the left margin the menu is read down. The row's box grows to the size
+                // instead — see BuildPanelLine.
+                //
+                // Only while the grown box still fits between its neighbours, though. Past the
+                // distance to the next row's centre it reaches into that row's own box, and two
+                // grown rows drawn over each other are unreadable — a size picked for dialogue, 32,
+                // over a menu with rows 20px apart. The group is the honest answer there too.
+                if (_fixedFontSize is not null && rows.Any(row => row.SourceLineBounds is not { Count: > 1 }
+                    && (Measure(row.TranslatedText, typeface, fontSize, null) is var measured)
+                    && (measured.Width > row.Bounds.Width / _dpiX
+                        || measured.Height > NearestRowPitch(row.Bounds, block, rows.Select(other => other.Bounds)) / _dpiY)))
                 {
-                    var measured = Measure(row.TranslatedText, typeface, fontSize, null);
-                    double scale = Math.Min(1, Math.Min(
-                        row.Bounds.Width / _dpiX / Math.Max(1, measured.Width),
-                        row.Bounds.Height / _dpiY / Math.Max(1, measured.Height)));
-                    fontSize *= scale;
+                    if (BuildLine(block, canvasWidth, canvasHeight, frame, repairedFrame, alignment) is { } fallback) yield return fallback;
+                    continue;
+                }
+                // Keep one font size across the paragraph, including uneven row widths. 固定 has
+                // nothing to do here: every row was just found to fit at the size it has.
+                if (_fixedFontSize is null)
+                {
+                    var rowBounds = rows.Select(row => row.Bounds).ToList();
+                    foreach (var row in rows)
+                    {
+                        var measured = Measure(row.TranslatedText, typeface, fontSize, null);
+                        double scale = Math.Min(1, Math.Min(
+                            row.Bounds.Width / _dpiX / Math.Max(1, measured.Width),
+                            // Its own box or as far as the next row, whichever is more: the size
+                            // was held to the row's room above, and what is left to keep is that
+                            // the line it makes — taller than LineHeightRatio in most typefaces —
+                            // stays clear of its neighbours. BuildPanelLine grows the box to it.
+                            Math.Max(row.Bounds.Height, NearestRowPitch(row.Bounds, block, rowBounds)) / _dpiY
+                                / Math.Max(1, measured.Height)));
+                        fontSize *= scale;
+                    }
                 }
                 // One patch over the whole group, as the wrapped block drew before rows were split:
                 // per-row patches left the gaps between OCR boxes and their ragged widths showing,
                 // so a joined group no longer read as one unit.
                 var scrim = rows.Select(row => row.Bounds).Aggregate(Rect.Union);
+                // As tall as the paragraph was read, whatever its rows were steadied to: the patch
+                // is there to cover the source, and a first or last row drawn a little shorter than
+                // its box would leave a sliver of it showing.
+                var read = _lines[lineIndex].Bounds;
+                if (!ReferenceEquals(_lines[lineIndex], block) && !read.IsEmpty && read.Height > 0)
+                {
+                    double scrimTop = Math.Min(scrim.Top, read.Top);
+                    scrim = new Rect(scrim.X, scrimTop, scrim.Width, Math.Max(scrim.Bottom, read.Bottom) - scrimTop);
+                }
                 for (int index = 0; index < rows.Count; index++)
                 {
                     var row = rows[index];
                     // Invalid source geometry keeps the original whole-block fallback.
                     var visual = row.SourceLineBounds is { Count: > 1 }
-                        ? BuildLine(row, canvasWidth, canvasHeight, frame, repairedFrame)
-                        : BuildPanelLine(row, canvasWidth, canvasHeight, frame, fontSize, index == 0 ? scrim : null, repairedFrame);
-                    if (visual is { } drawn) yield return drawn;
+                        ? BuildLine(row, canvasWidth, canvasHeight, frame, repairedFrame, alignment)
+                        : BuildPanelLine(row, canvasWidth, canvasHeight, frame, fontSize, index == 0 ? scrim : null, repairedFrame,
+                            // The group's patch is the first row's, so it is measured against the whole group.
+                            () => OverhangOf(block), alignment);
+                    if (visual is { } drawn) yield return index == 0 ? drawn : drawn with { JoinsPrevious = true };
                 }
             }
-            else if (BuildLine(block, canvasWidth, canvasHeight, frame, repairedFrame) is { } visual)
+            else if (BuildLine(block, canvasWidth, canvasHeight, frame, repairedFrame,
+                         RealtimeSourceAlignment.For(_align, RealtimeBlockMode.Subtitle, block.SourceLineBounds)) is { } visual)
                 yield return visual;
         }
+    }
+
+    /// <summary>
+    /// What a column group is fitted with: the cell it starts from, how long a column may run, the
+    /// width it is kept to if it can be, and the block's width it is never let past.
+    /// </summary>
+    /// <remarks>
+    /// <para>自動 starts from the source's own character pitch and keeps to the source's width,
+    /// shrinking before it takes a column the balloon did not have — see
+    /// <see cref="VerticalTextGrid.FitWithin"/>.</para>
+    ///
+    /// <para>固定 is the horizontal rule turned on its side: the reader's size, more columns when the
+    /// sentence is too long for one, and smaller only when even the block's width will not take it —
+    /// <see cref="RealtimeFixedFontLayout"/> is the same three steps across. So it starts from the
+    /// fixed size over the fill, which draws its glyph at exactly that size and makes 24 down look as
+    /// large as 24 across, and it is kept to the block's width instead of the source's, which leaves
+    /// FitWithin shrinking only where the block runs out. The columns stay the source's length: a
+    /// longer translation is wider, never taller, for the reason the column length is the source's
+    /// in the first place.</para>
+    /// </remarks>
+    private (double Cell, double ColumnLength, double ColumnRoom, double MaxWidth) VerticalFit(
+        double cellPreferred, double sourceWidth, double sourceLength, double canvasWidth)
+    {
+        double sourceRoom = Math.Max(cellPreferred, sourceWidth);
+        double maxWidth = Math.Max(sourceRoom, canvasWidth - ScrimPaddingX * 2);
+        if (_fixedFontSize is { } fixedSize)
+        {
+            double fixedCell = fixedSize / VerticalGlyphFill;
+            return (fixedCell, Math.Max(fixedCell, sourceLength), maxWidth, maxWidth);
+        }
+
+        return (cellPreferred, Math.Max(cellPreferred, sourceLength), sourceRoom, maxWidth);
     }
 
     /// <summary>
@@ -871,12 +1325,18 @@ public partial class RealtimeBlockWindow : Window
         // The source's own width is handed over for the same reason: a translation too long for the
         // balloon is set smaller inside it before it is allowed to take a column beside it, because
         // the column beside it is picture. Only the block bounds how far that may finally reach.
-        double columnLength = Math.Max(cellPreferred, Math.Min(sourceHeight, canvasHeight - ScrimPaddingY * 2));
-        double columnRoom = Math.Max(cellPreferred, sourceWidth);
-        double maxWidth = Math.Max(columnRoom, canvasWidth - ScrimPaddingX * 2);
+        // That is 自動's order; 固定 takes the columns first — see VerticalFit.
+        var (cell, columnLength, columnRoom, maxWidth) = VerticalFit(
+            cellPreferred, sourceWidth, Math.Min(sourceHeight, canvasHeight - ScrimPaddingY * 2), canvasWidth);
 
-        var (cellSize, gridWidth, gridHeight) = VerticalTextGrid.FitWithin(
-            columnRoom, columnLength, maxWidth, cellPreferred, MinFontSize, glyphs.Length);
+        // A hanging comma or full stop takes a row under the columns, past the source's own length.
+        // It is allowed that row only while the grid still ends inside the block with the
+        // background's padding under it: any further and the clamp below would lift the whole grid
+        // off the source to make room.
+        double hangingReach = canvasHeight - ScrimPaddingY - Math.Max(0, top);
+
+        var (cellSize, gridWidth, gridHeight, breaks) = VerticalTextGrid.FitWithin(
+            columnRoom, columnLength, maxWidth, cell, MinFontSize, glyphs, hangingReach);
 
         // Top of the source, centred across it, kept inside the block — the rule
         // VerticalTextGrid.Cells sets a grid by, applied here because the grid handed to it is cut
@@ -897,6 +1357,196 @@ public partial class RealtimeBlockWindow : Window
         double scrimWidth = Math.Max(0, scrimRight - scrimLeft);
         double scrimHeight = Math.Max(0, scrimBottom - scrimTop);
 
+        var (background, patchBounds, foreground, edge, replate) = ColumnBackground(
+            line, frame, repairedFrame, backdrop, cellPreferred, sourceWidth,
+            scrimLeft, scrimTop, scrimWidth, scrimHeight, canvasWidth, canvasHeight);
+        return VerticalVisual(line, background, patchBounds, foreground, edge,
+            glyphs, cellSize, gridLeft, gridTop, gridWidth, gridHeight, replate, breaks: breaks);
+    }
+
+    /// <summary>
+    /// A column group whose target is not written downwards: the translation set across in its
+    /// place, on the background a column gets — see <see cref="AcrossInColumnsLayout"/> for the fit.
+    /// </summary>
+    /// <remarks>
+    /// <para>Kept inside the block, as every line here is, and away from the other lines on screen,
+    /// which are as likely as not further balloons being set across too. A tilted group is set in
+    /// its level box and turned onto the card, as the screenshot overlay sets it — see
+    /// <see cref="BuildTiltedAcrossInColumnsLine"/>.</para>
+    ///
+    /// <para>固定 takes all the room before any of the size, as it does down a column (see
+    /// <see cref="VerticalFit"/>); 自動 shrinks within the balloon's own margin first.</para>
+    /// </remarks>
+    private LineVisual? BuildAcrossInColumnsLine(
+        TranslatedBlock line, double canvasWidth, double canvasHeight,
+        System.Drawing.Bitmap? frame, System.Drawing.Bitmap? repairedFrame,
+        Lazy<CaptureBubbleBackdrop?> backdrop)
+    {
+        if (line.Tilt is { Column: true } tilt)
+            return BuildTiltedAcrossInColumnsLine(line, tilt, frame, repairedFrame, backdrop);
+
+        double left = line.Bounds.X / _dpiX;
+        double top = line.Bounds.Y / _dpiY;
+        double sourceWidth = line.Bounds.Width / _dpiX;
+        double sourceHeight = line.Bounds.Height / _dpiY;
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+
+        string text = line.TranslatedText.Trim();
+        if (text.Length == 0) return null;
+
+        // The column's character pitch, as BuildVerticalLine sizes its cell from — never wider than
+        // the group, whose line bounds are columns and whose median is a column's length.
+        double cellPreferred = Math.Max(MinFontSize, Math.Min(GetGlyphHeight(line, sourceWidth), sourceWidth));
+
+        // In the block's pixels, then in this window's units, less the band's padding so the band
+        // round the text stays inside the block.
+        var limit = new Rect(
+            ScrimPaddingX * _dpiX, ScrimPaddingY * _dpiY,
+            Math.Max(0, _sourceBounds.Width - ScrimPaddingX * 2 * _dpiX),
+            Math.Max(0, _sourceBounds.Height - ScrimPaddingY * 2 * _dpiY));
+        var room = AcrossInColumnsRoom.Within(
+            line.Bounds,
+            _lines.Where(other => !ReferenceEquals(other, line) && !string.IsNullOrWhiteSpace(other.TranslatedText))
+                .Select(other => other.Bounds),
+            limit);
+        room = new(room.Left / _dpiX, room.Right / _dpiX, room.Below / _dpiY);
+
+        var typeface = new Typeface(_textFont, FontStyles.Normal, _textWeight, FontStretches.Normal);
+        var fit = AcrossInColumnsLayout.Fit(
+            text, sourceWidth, sourceHeight,
+            preferredFontSize: _fixedFontSize ?? cellPreferred * VerticalGlyphFill,
+            readableFontSize: MinFontSize,
+            emergencyFontSize: MinFontSize,
+            room,
+            (part, size, width) => Measure(part, typeface, size, width),
+            keepSize: _fixedFontSize is not null);
+
+        double textLeft = left + fit.Left;
+        double textTop = top + fit.Top;
+        double scrimLeft = Math.Max(0, Math.Min(textLeft, left) - ScrimPaddingX);
+        double scrimTop = Math.Max(0, Math.Min(textTop, top) - ScrimPaddingY);
+        double scrimRight = Math.Min(
+            canvasWidth, Math.Max(textLeft + fit.Width, left + sourceWidth) + ScrimPaddingX);
+        double scrimBottom = Math.Min(
+            canvasHeight, Math.Max(textTop + fit.Height, top + sourceHeight) + ScrimPaddingY);
+        double scrimWidth = Math.Max(0, scrimRight - scrimLeft);
+        double scrimHeight = Math.Max(0, scrimBottom - scrimTop);
+
+        var (background, patchBounds, foreground, edge, replate) = ColumnBackground(
+            line, frame, repairedFrame, backdrop, cellPreferred, sourceWidth,
+            scrimLeft, scrimTop, scrimWidth, scrimHeight, canvasWidth, canvasHeight);
+
+        // Not clipped: the fit's last resort is taller than the room, and the sentence is worth more
+        // than the edge of the band — see AcrossInColumnsLayout.
+        var written = new Border
+        {
+            Width = fit.Width,
+            Child = Outlined(edge, fit.FontSize, () => new TextBlock
+            {
+                Text = text,
+                FontFamily = _textFont,
+                FontSize = fit.FontSize,
+                FontWeight = _textWeight,
+                Foreground = foreground,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.None,
+                // Every line centred: a balloon is lettered that way, not set as a paragraph.
+                TextAlignment = TextAlignment.Center,
+                FlowDirection = TextDirection.Of(text, _targetLanguage),
+            }),
+        };
+        Canvas.SetLeft(written, textLeft);
+        Canvas.SetTop(written, textTop);
+
+        return new LineVisual(background, written, patchBounds, replate);
+    }
+
+    /// <summary>
+    /// A tilted column group whose target is not written downwards: set across in the group's level
+    /// box, on the background a tilted column gets, and turned onto the card with it — see
+    /// <see cref="BuildTiltedVerticalLine"/>.
+    /// </summary>
+    /// <remarks>
+    /// No room past the group's own box, as the screenshot overlay gives a tilted group — see its
+    /// BuildTiltedAcrossInColumns for why.
+    /// </remarks>
+    private LineVisual? BuildTiltedAcrossInColumnsLine(
+        TranslatedBlock line, Services.Ocr.TiltedText tilt,
+        System.Drawing.Bitmap? frame, System.Drawing.Bitmap? repairedFrame,
+        Lazy<CaptureBubbleBackdrop?> backdrop)
+    {
+        Point ToCanvas(Point pixel) => new(pixel.X / _dpiX, pixel.Y / _dpiY);
+
+        var level = tilt.Box;
+        double left = level.X / _dpiX, top = level.Y / _dpiY;
+        double sourceWidth = level.Width / _dpiX, sourceHeight = level.Height / _dpiY;
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+
+        string text = line.TranslatedText.Trim();
+        if (text.Length == 0) return null;
+
+        double cellPreferred = Math.Max(MinFontSize, Math.Min(GetGlyphHeight(line, sourceWidth), sourceWidth));
+        var typeface = new Typeface(_textFont, FontStyles.Normal, _textWeight, FontStretches.Normal);
+        var fit = AcrossInColumnsLayout.Fit(
+            text, sourceWidth, sourceHeight,
+            preferredFontSize: _fixedFontSize ?? cellPreferred * VerticalGlyphFill,
+            readableFontSize: MinFontSize,
+            emergencyFontSize: MinFontSize,
+            AcrossInColumnsRoom.None,
+            (part, size, width) => Measure(part, typeface, size, width),
+            keepSize: _fixedFontSize is not null);
+
+        // The band in the level frame, round both the source and the text, as an upright one is.
+        double textLeft = left + fit.Left;
+        double textTop = top + fit.Top;
+        double scrimLeft = Math.Min(textLeft, left) - ScrimPaddingX;
+        double scrimTop = Math.Min(textTop, top) - ScrimPaddingY;
+        double scrimWidth = Math.Max(textLeft + fit.Width, left + sourceWidth) + ScrimPaddingX - scrimLeft;
+        double scrimHeight = Math.Max(textTop + fit.Height, top + sourceHeight) + ScrimPaddingY - scrimTop;
+
+        var (background, patchBounds, foreground, edge, replate) = TiltedColumnBackground(
+            line, tilt, frame, repairedFrame, backdrop, cellPreferred, sourceWidth,
+            scrimLeft, scrimTop, scrimWidth, scrimHeight);
+
+        var written = new Border
+        {
+            Width = fit.Width,
+            Child = Outlined(edge, fit.FontSize, () => new TextBlock
+            {
+                Text = text,
+                FontFamily = _textFont,
+                FontSize = fit.FontSize,
+                FontWeight = _textWeight,
+                Foreground = foreground,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.None,
+                TextAlignment = TextAlignment.Center,
+                FlowDirection = TextDirection.Of(text, _targetLanguage),
+            }),
+            RenderTransform = TiltedPlacement.For(tilt, ToCanvas, textLeft, textTop),
+        };
+        Canvas.SetLeft(written, textLeft);
+        Canvas.SetTop(written, textTop);
+
+        return new LineVisual(background, written, patchBounds, replate);
+    }
+
+    /// <summary>
+    /// What goes under a column group's translation, set down or across: the capture overlay's plate
+    /// when 進階選項 can build one, the repaired patch when it cannot, and the band otherwise — with the
+    /// colour to write in on it. Placed on the canvas already.
+    /// </summary>
+    /// <remarks>
+    /// The guard round the patch is the column's whichever way the translation runs: it is there for
+    /// the source's detached marks, and those sit where the source's writing puts them.
+    /// </remarks>
+    private (Border Background, System.Drawing.Rectangle PatchBounds, SolidColorBrush Foreground,
+        SolidColorBrush? Edge, Func<CaptureBubbleBackdrop, System.Windows.Media.Brush?>? Replate) ColumnBackground(
+        TranslatedBlock line, System.Drawing.Bitmap? frame, System.Drawing.Bitmap? repairedFrame,
+        Lazy<CaptureBubbleBackdrop?> backdrop, double cellPreferred, double sourceWidth,
+        double scrimLeft, double scrimTop, double scrimWidth, double scrimHeight,
+        double canvasWidth, double canvasHeight)
+    {
         double patchLeft = scrimLeft;
         double patchTop = scrimTop;
         double patchWidth = scrimWidth;
@@ -914,8 +1564,7 @@ public partial class RealtimeBlockWindow : Window
             foreground = plated.Text;
             edge = null;
             ApplyBorder(plated.Surface, line);
-            return VerticalVisual(line, plated.Surface, plated.Bounds, foreground, edge,
-                glyphs, cellSize, gridLeft, gridTop, gridWidth, gridHeight, plated.Replate);
+            return (plated.Surface, plated.Bounds, foreground, edge, plated.Replate);
         }
 
         if (_naturalBackground)
@@ -945,6 +1594,11 @@ public partial class RealtimeBlockWindow : Window
             }
         }
 
+        // Grown before the bounds are taken: a band that falls back from the repair is still
+        // repainted from those bounds by the refresh, and has to be the same rectangle as they are.
+        if (naturalBrush is null)
+            (patchLeft, patchTop, patchWidth, patchHeight) = CoverOverhang(
+                OverhangOf(line), patchLeft, patchTop, patchWidth, patchHeight, canvasWidth, canvasHeight);
         var patchBounds = ToPhysicalPatchBounds(patchLeft, patchTop, patchWidth, patchHeight);
 
         var background = new Border
@@ -958,8 +1612,7 @@ public partial class RealtimeBlockWindow : Window
 
         Canvas.SetLeft(background, patchLeft);
         Canvas.SetTop(background, patchTop);
-        return VerticalVisual(line, background, patchBounds, foreground, edge,
-            glyphs, cellSize, gridLeft, gridTop, gridWidth, gridHeight, null);
+        return (background, patchBounds, foreground, edge, null);
     }
 
     /// <summary>
@@ -997,11 +1650,13 @@ public partial class RealtimeBlockWindow : Window
         if (glyphs.Length == 0) return null;
 
         double cellPreferred = Math.Max(MinFontSize, GetGlyphHeight(line, sourceWidth));
-        double columnLength = Math.Max(cellPreferred, sourceHeight);
-        double columnRoom = Math.Max(cellPreferred, sourceWidth);
-        double maxWidth = Math.Max(columnRoom, canvasWidth - ScrimPaddingX * 2);
-        var (cellSize, gridWidth, gridHeight) = VerticalTextGrid.FitWithin(
-            columnRoom, columnLength, maxWidth, cellPreferred, MinFontSize, glyphs.Length);
+        var (cell, columnLength, columnRoom, maxWidth) = VerticalFit(
+            cellPreferred, sourceWidth, sourceHeight, canvasWidth);
+        // No reach, so nothing hangs, and the breaks are not passed on: a tilted group is set as it
+        // always was. Without a hanging row the size is the one the columns would have broken
+        // plainly at, so the two still agree.
+        var (cellSize, gridWidth, gridHeight, _) = VerticalTextGrid.FitWithin(
+            columnRoom, columnLength, maxWidth, cell, MinFontSize, glyphs);
 
         // Top of the source, centred across it — VerticalTextGrid.Cells' rule, in the level frame.
         double gridLeft = left + (sourceWidth - gridWidth) / 2;
@@ -1010,9 +1665,29 @@ public partial class RealtimeBlockWindow : Window
         double scrimTop = Math.Min(gridTop, top) - ScrimPaddingY;
         double scrimWidth = Math.Max(gridLeft + gridWidth, left + sourceWidth) + ScrimPaddingX - scrimLeft;
         double scrimHeight = Math.Max(gridTop + gridHeight, top + sourceHeight) + ScrimPaddingY - scrimTop;
+        var turnText = TiltedPlacement.For(tilt, ToCanvas, gridLeft, gridTop);
+        var (background, patchBounds, foreground, edge, replate) = TiltedColumnBackground(
+            line, tilt, frame, repairedFrame, backdrop, cellPreferred, sourceWidth,
+            scrimLeft, scrimTop, scrimWidth, scrimHeight);
+        return VerticalVisual(line, background, patchBounds, foreground, edge,
+            glyphs, cellSize, gridLeft, gridTop, gridWidth, gridHeight, replate, turnText);
+    }
+
+    /// <summary>
+    /// What goes under a tilted column group's translation, set down or across: the plate cut to the
+    /// turned band, the repaired patch clipped to it and to what the repair erased, or the band
+    /// turned onto the card — see <see cref="BuildTiltedVerticalLine"/>. Placed on the canvas already.
+    /// </summary>
+    /// <param name="scrimLeft">The band in the level frame, in this window's units, as the next three are.</param>
+    private (Border Background, System.Drawing.Rectangle PatchBounds, SolidColorBrush Foreground,
+        SolidColorBrush? Edge, Func<CaptureBubbleBackdrop, System.Windows.Media.Brush?>? Replate) TiltedColumnBackground(
+        TranslatedBlock line, Services.Ocr.TiltedText tilt, System.Drawing.Bitmap? frame, System.Drawing.Bitmap? repairedFrame,
+        Lazy<CaptureBubbleBackdrop?> backdrop, double cellPreferred, double sourceWidth,
+        double scrimLeft, double scrimTop, double scrimWidth, double scrimHeight)
+    {
+        Point ToCanvas(Point pixel) => new(pixel.X / _dpiX, pixel.Y / _dpiY);
         // The band in capture pixels, in the level frame.
         var band = new Rect(scrimLeft * _dpiX, scrimTop * _dpiY, scrimWidth * _dpiX, scrimHeight * _dpiY);
-        var turnText = TiltedPlacement.For(tilt, ToCanvas, gridLeft, gridTop);
         var (foreground, edge) = SampleForeground(frame, line);
 
         // Round the band, as a tilted line's patch is, rather than round the upright element it is
@@ -1056,11 +1731,10 @@ public partial class RealtimeBlockWindow : Window
                 Canvas.SetLeft(surface, plateLeft);
                 Canvas.SetTop(surface, plateTop);
                 Outline(surface, plateLeft, plateTop);
-                return VerticalVisual(line, surface,
+                return (surface,
                     ToPhysicalPatchBounds(plateLeft, plateTop, area.Width / _dpiX, area.Height / _dpiY),
                     Freeze(new SolidColorBrush(plate.Text)), null,
-                    glyphs, cellSize, gridLeft, gridTop, gridWidth, gridHeight,
-                    next => next.Plate(area, wash, text, glyphPixels, band.Height, [outline])?.Brush, turnText);
+                    next => next.Plate(area, wash, text, glyphPixels, band.Height, [outline])?.Brush);
             }
 
             // Read from inside the card: the upright box round the band is partly the page.
@@ -1077,12 +1751,10 @@ public partial class RealtimeBlockWindow : Window
                 Canvas.SetLeft(surface, scrimLeft);
                 Canvas.SetTop(surface, scrimTop);
                 ApplyBorder(surface, line);
-                return VerticalVisual(line, surface,
+                return (surface,
                     ToPhysicalPatchBounds(scrimLeft, scrimTop, scrimWidth, scrimHeight),
                     Freeze(new SolidColorBrush(card.Text)), null,
-                    glyphs, cellSize, gridLeft, gridTop, gridWidth, gridHeight,
-                    next => next.Card(sample, text) is { } again ? Freeze(new SolidColorBrush(again.Background)) : null,
-                    turnText);
+                    next => next.Card(sample, text) is { } again ? Freeze(new SolidColorBrush(again.Background)) : null);
             }
         }
 
@@ -1128,8 +1800,7 @@ public partial class RealtimeBlockWindow : Window
             ApplyBorder(background, line);
         }
 
-        return VerticalVisual(line, background, patchBounds, foreground, edge,
-            glyphs, cellSize, gridLeft, gridTop, gridWidth, gridHeight, null, turnText);
+        return (background, patchBounds, foreground, edge, null);
     }
 
     /// <summary>
@@ -1208,14 +1879,15 @@ public partial class RealtimeBlockWindow : Window
         TranslatedBlock line, Border background, System.Drawing.Rectangle patchBounds,
         SolidColorBrush foreground, SolidColorBrush? edge, string glyphs, double cellSize,
         double gridLeft, double gridTop, double gridWidth, double gridHeight,
-        Func<CaptureBubbleBackdrop, System.Windows.Media.Brush?>? replate, Transform? turn = null)
+        Func<CaptureBubbleBackdrop, System.Windows.Media.Brush?>? replate, Transform? turn = null,
+        VerticalTextGrid.Breaks breaks = VerticalTextGrid.Breaks.None)
     {
         // One element per glyph, positioned by hand. A TextBlock cannot set type downwards, and the
         // alternatives — a rotated horizontal line, or a font feature — either turn every character
         // on its side or are unavailable on the fallback faces this has to survive on.
         var cells = new Canvas { Width = gridWidth, Height = gridHeight };
         foreach (var (glyph, cellBounds) in
-                 VerticalTextGrid.Cells(glyphs, new Rect(0, 0, gridWidth, gridHeight), cellSize))
+                 VerticalTextGrid.Cells(glyphs, new Rect(0, 0, gridWidth, gridHeight), cellSize, breaks))
         {
             var drawn = VerticalTextGrid.VerticalGlyphFor(glyph, _targetLanguage);
             TextBlock Cell(System.Windows.Media.Brush brush, double dx, double dy)
@@ -1225,7 +1897,7 @@ public partial class RealtimeBlockWindow : Window
                     Text = drawn.Glyph.ToString(),
                     FontFamily = drawn.Font ?? _textFont,
                     FontSize = cellSize * VerticalGlyphFill,
-                    FontWeight = FontWeights.SemiBold,
+                    FontWeight = drawn.WeightOr(_textWeight),
                     Foreground = brush,
                     TextAlignment = TextAlignment.Center,
                 };
@@ -1265,15 +1937,77 @@ public partial class RealtimeBlockWindow : Window
         return new LineVisual(background, textLayer, patchBounds, replate);
     }
 
+    /// <summary>
+    /// How far, in physical pixels, a panel row's centre is from the nearest row above or below it:
+    /// the other rows of its own block and every row of the other blocks on screen, since a menu
+    /// is as often read as one block per item as one block for the lot. Only rows that share some
+    /// of its width count — a column beside it is not in its way. Infinite with no such row.
+    /// </summary>
+    private double NearestRowPitch(Rect row, TranslatedBlock block, IEnumerable<Rect> rows)
+    {
+        var others = rows
+            .Concat(_layoutLines.Where(line => !ReferenceEquals(line, block))
+                .SelectMany(line => line.SourceLineBounds ?? [line.Bounds]));
+
+        double centre = row.Y + row.Height / 2;
+        double nearest = double.PositiveInfinity;
+        foreach (var other in others)
+        {
+            if (other == row || other.Right <= row.Left || other.Left >= row.Right) continue;
+            double pitch = Math.Abs(other.Y + other.Height / 2 - centre);
+            // Two boxes on one line are the same row read twice, not a neighbour.
+            if (pitch > 0.5) nearest = Math.Min(nearest, pitch);
+        }
+        return nearest;
+    }
+
+    /// <summary>
+    /// How tall a line of translation set on this panel row may be, in this window's units: the
+    /// row's own box, or a little past it where the box is no taller than its letters.
+    /// </summary>
+    /// <remarks>
+    /// A CJK source arrives with each row's box already shrunk onto its glyphs, so a line of text
+    /// that had to fit inside that box — line height and all — came out at 0.82 of the glyphs it
+    /// replaced: 19 to 23px of translation over 27px of Japanese, Chinese or Korean, where the same
+    /// rows read as a subtitle were set at 0.94. A Latin source never met the limit, its box being
+    /// half again as tall as its letters.
+    ///
+    /// So the row is allowed what a subtitle line is — <see cref="MaxHeightOverSource"/> of the
+    /// line it replaces — and the two modes set the same source at the same size. Never further
+    /// than the next row's centre: the room being taken is the leading between the rows, and a
+    /// menu set solid has none to give.
+    /// </remarks>
+    private double PanelRowRoom(Rect row, TranslatedBlock block, IEnumerable<Rect> rows, double fontGlyphHeight)
+    {
+        double height = row.Height / _dpiY;
+        double grown = Math.Min(height, fontGlyphHeight * LineHeightRatio) * MaxHeightOverSource;
+        return Math.Max(height, Math.Min(grown, NearestRowPitch(row, block, rows) / _dpiY));
+    }
+
     private LineVisual? BuildPanelLine(
         TranslatedBlock line, double canvasWidth, double canvasHeight, System.Drawing.Bitmap? frame,
-        double fontSize, Rect? scrim, System.Drawing.Bitmap? repairedFrame)
+        double fontSize, Rect? scrim, System.Drawing.Bitmap? repairedFrame, Func<System.Drawing.Rectangle?> overhang,
+        SourceAlignment? alignment = null)
     {
         var canvas = new Rect(0, 0, canvasWidth * _dpiX, canvasHeight * _dpiY);
         var cell = Rect.Intersect(line.Bounds, canvas);
         if (cell.IsEmpty || cell.Width <= 0 || cell.Height <= 0) return null;
         double left = cell.X / _dpiX, top = cell.Y / _dpiY;
         double width = cell.Width / _dpiX, height = cell.Height / _dpiY;
+
+        // A row shorter than the size's own line: the box grows round the row's centre rather than
+        // leaving the Viewbox below to shrink the text back down to fit it. 固定 gets here with
+        // whatever size the reader picked, 自動 with one held to the room the row has — see
+        // PanelRowRoom. The width was settled before the rows were kept — see BuildVisuals — so
+        // only the height can be short.
+        var typeface = new Typeface(_textFont, FontStyles.Normal, _textWeight, FontStretches.Normal);
+        double needed = Measure(line.TranslatedText, typeface, fontSize, null).Height;
+        if (needed > height)
+        {
+            top -= (needed - height) / 2;
+            height = needed;
+        }
+
         var (foreground, edge) = SampleForeground(frame, line);
         Border? background = null;
         var patchBounds = default(System.Drawing.Rectangle);
@@ -1283,6 +2017,13 @@ public partial class RealtimeBlockWindow : Window
             double patchWidth = patch.Width / _dpiX, patchHeight = patch.Height / _dpiY;
             patchBounds = ToPhysicalPatchBounds(patchLeft, patchTop, patchWidth, patchHeight);
             var naturalBrush = _naturalBackground ? BuildNaturalBrush(repairedFrame, patchBounds) : null;
+            if (naturalBrush is null)
+            {
+                // Grown with its bounds, for the reason BuildLine gives.
+                (patchLeft, patchTop, patchWidth, patchHeight) = CoverOverhang(
+                    overhang(), patchLeft, patchTop, patchWidth, patchHeight, canvasWidth, canvasHeight);
+                patchBounds = ToPhysicalPatchBounds(patchLeft, patchTop, patchWidth, patchHeight);
+            }
             background = new Border
             {
                 Width = patchWidth, Height = patchHeight,
@@ -1301,13 +2042,23 @@ public partial class RealtimeBlockWindow : Window
             {
                 Stretch = Stretch.Uniform,
                 StretchDirection = StretchDirection.DownOnly,
-                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                HorizontalAlignment = alignment switch
+                {
+                    SourceAlignment.Center => System.Windows.HorizontalAlignment.Center,
+                    _ => System.Windows.HorizontalAlignment.Left,
+                },
                 VerticalAlignment = VerticalAlignment.Center,
+                // On the source row's own start, the left one, whichever way the row reads: each row
+                // has a box of its own, as ragged at the right as the source's lines were, and only
+                // their left edges line up — a menu read down its margin stays read down it. A row
+                // whose source is centred (譯文對齊) keeps to that instead, its box placed round the
+                // row's centre — see RealtimePanelLines.Split.
                 Child = Outlined(edge, fontSize, () => new TextBlock
                 {
                     Text = line.TranslatedText, FontFamily = _textFont, FontSize = fontSize,
-                    FontWeight = FontWeights.SemiBold, Foreground = foreground,
+                    FontWeight = _textWeight, Foreground = foreground,
                     TextWrapping = TextWrapping.NoWrap, TextTrimming = TextTrimming.None,
+                    FlowDirection = TextDirection.Of(line.TranslatedText, _targetLanguage),
                 }),
             },
         };
@@ -1316,11 +2067,71 @@ public partial class RealtimeBlockWindow : Window
         return new LineVisual(background, text, patchBounds);
     }
 
+    // The lines whose source is covered: a line left out keeps its text on screen as it is, and
+    // erasing it under a neighbour's feathered edge would take part of it away.
+    private static IReadOnlyList<TranslatedBlock> Drawn(IReadOnlyList<TranslatedBlock> lines, IReadOnlySet<int> leftOut) =>
+        leftOut.Count == 0 ? lines : [.. lines.Where((_, index) => !leftOut.Contains(index))];
+
+    // Whether a drawn line hides one of a line's source rows, which are in physical pixels.
+    private bool Covers(LineVisual visual, TranslatedBlock line)
+    {
+        foreach (var source in line.SourceLineBounds is { Count: > 0 } rows ? rows : [line.Bounds])
+        {
+            var row = new Rect(source.X / _dpiX, source.Y / _dpiY, source.Width / _dpiX, source.Height / _dpiY);
+            if (HidesRow(OnCanvas(visual.Text), row)
+                || visual.Background is { } background && HidesRow(OnCanvas(background), row))
+                return true;
+        }
+        return false;
+
+        // Where an element was put on its canvas, by the size it was given; one given none covers nothing.
+        static Rect OnCanvas(FrameworkElement element)
+        {
+            double left = Canvas.GetLeft(element), top = Canvas.GetTop(element);
+            double width = element.Width, height = element.Height;
+            return double.IsFinite(left) && double.IsFinite(top) && double.IsFinite(width) && double.IsFinite(height)
+                ? new Rect(left, top, width, height)
+                : Rect.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Whether something drawn over a row of source text leaves it unreadable: it reaches at least
+    /// half the row's height into it, and at least as far across.
+    /// </summary>
+    /// <remarks>
+    /// <para>Down, half: a row's box is taller than its letters — a Latin one by half again — and
+    /// a box drawn over the row above or below that reaches into that margin, or over the edge of
+    /// the letters, leaves them readable. Every hidden line a drawn box reached into at all, over
+    /// the realtime corpus and the supplementary set in all three presets (239 of 2,743), was drawn
+    /// left out: up to 0.46 of the row's height every one could still be read; from 0.59 the
+    /// covered part took the figures with it; the few in between were covered across no more than
+    /// a fifth of their width, and could be read too. Any reach at all, as
+    /// this was before, drew a number whenever the box over the row above came out a few pixels
+    /// taller, so in one column of figures some had a box and some did not, changing with the size
+    /// the rows settled at.</para>
+    ///
+    /// <para>Across, the same length — a letter or so: a band set as a subtitle that reaches over a
+    /// number on its own row takes all of it, while a box that ends a few pixels into the row's
+    /// side margin took nothing that could not still be read.</para>
+    /// </remarks>
+    internal static bool HidesRow(Rect drawn, Rect row)
+    {
+        var both = Rect.Intersect(drawn, row);
+        double reach = row.Height * CoveredRowFraction;
+        return !both.IsEmpty && both.Height >= reach && both.Width >= reach;
+    }
+
+    // See HidesRow.
+    private const double CoveredRowFraction = 0.5;
+
     private void UpdateNaturalRefreshTimer()
     {
         // Never runs with the switch off: the patches it would refresh are only recorded when the
         // repair is what drew them.
-        if (!_naturalBackground || !_isLoaded || Volatile.Read(ref _naturalPatches).Length == 0)
+        // Nor while hidden — see SetTranslationHidden.
+        if (!_naturalBackground || !_isLoaded || _translationHidden ||
+            Volatile.Read(ref _naturalPatches).Length == 0)
             StopNaturalRefresh();
         else
             StartNaturalRefresh();
@@ -1368,7 +2179,7 @@ public partial class RealtimeBlockWindow : Window
                 {
                     var generation = Volatile.Read(ref _patchGeneration);
                     var patches = Volatile.Read(ref _naturalPatches);
-                    var blocks = _lines;
+                    var blocks = Drawn(_lines, Volatile.Read(ref _leftOut));
                     if (patches.Length == 0) continue;
 
                     using var frame = CaptureUnderlyingRegion();
@@ -1436,9 +2247,10 @@ public partial class RealtimeBlockWindow : Window
     /// </summary>
     /// <remarks>
     /// The block's rectangle and not this window's, which are different places under 對照顯示. The
-    /// controller turns both readers of this off in that mode, so nothing reaches here then; reading
-    /// the source rectangle anyway is what keeps a future caller from repairing the picture under the
-    /// copy and pasting it over the block's own lines.
+    /// controller turns both 進階選項 readers of this off in that mode, and what still reaches here
+    /// then is the band measuring its lines' edges, which belong to the source and are drawn round
+    /// it at the copy's same place; reading the source rectangle is also what keeps a future caller
+    /// from repairing the picture under the copy and pasting it over the block's own lines.
     ///
     /// This used to be a <c>CopyFromScreen</c> of the same rectangle, and it read whatever was on
     /// screen, this overlay included. What kept the overlay out of it was
@@ -1475,6 +2287,62 @@ public partial class RealtimeBlockWindow : Window
             Log.Debug(ex, "Realtime block {Region} could not read the picture under it", RegionId);
             return null;
         }
+    }
+
+    /// <summary>
+    /// How far past its boxes the erase would follow <paramref name="line"/>'s ink, in the frame's
+    /// pixels; null when it would follow none, when there is no frame to measure, or when the line is
+    /// not one of the blocks this rebuild drew from.
+    /// </summary>
+    /// <remarks>
+    /// A lookup into the one measurement this rebuild made of all its blocks, made the first time a
+    /// band asks — so a rebuild that draws no band, which is every rebuild with 自然背景 on and a
+    /// repair that worked, measures nothing.
+    /// </remarks>
+    private System.Drawing.Rectangle? OverhangOf(TranslatedBlock line) =>
+        _overhangs?.Value.TryGetValue(line, out var reach) == true ? reach : null;
+
+    private Dictionary<TranslatedBlock, System.Drawing.Rectangle> MeasureOverhangs(System.Drawing.Bitmap? frame)
+    {
+        var measured = new Dictionary<TranslatedBlock, System.Drawing.Rectangle>(ReferenceEqualityComparer.Instance);
+        if (frame is null) return measured;
+        try
+        {
+            var reach = RealtimeCpuBackground.Overhang(frame, _layoutLines);
+            for (int index = 0; index < reach.Length; index++)
+                if (reach[index] is { } overhang) measured[_layoutLines[index]] = overhang;
+        }
+        catch (Exception ex)
+        {
+            // A band sized from its boxes is what this window drew before it measured anything.
+            Log.Warn(ex, "Realtime block {Region} could not measure its lines' edges", RegionId);
+        }
+        return measured;
+    }
+
+    /// <summary>
+    /// A band grown to cover <paramref name="overhang"/>, kept inside the block; the band unchanged
+    /// when there is none.
+    /// </summary>
+    /// <remarks>
+    /// The band is sized from the boxes the lines were read in, and a box is drawn round the letters
+    /// — the white of a line of dialogue, not the black edge round it, which lies a fifth of a glyph
+    /// outside it on every side. So the band showed the edge as a dark rim round itself. The rim is
+    /// what the erase follows past the box (see CpuTextMask.Overhang), and the band grows to exactly
+    /// that, only round the lines that have one: a plain line's band is the one it always was. Only
+    /// the background grows. The translation keeps its own box, so neither where it sits nor its size
+    /// depends on how thick the source's edge was.
+    /// </remarks>
+    private (double Left, double Top, double Width, double Height) CoverOverhang(
+        System.Drawing.Rectangle? overhang, double left, double top, double width, double height,
+        double canvasWidth, double canvasHeight)
+    {
+        if (overhang is not { } reach) return (left, top, width, height);
+        double right = Math.Min(canvasWidth, Math.Max(left + width, reach.Right / _dpiX));
+        double bottom = Math.Min(canvasHeight, Math.Max(top + height, reach.Bottom / _dpiY));
+        left = Math.Max(0, Math.Min(left, reach.Left / _dpiX));
+        top = Math.Max(0, Math.Min(top, reach.Top / _dpiY));
+        return (left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 
     private System.Drawing.Rectangle ToPhysicalPatchBounds(
@@ -1590,26 +2458,37 @@ public partial class RealtimeBlockWindow : Window
 
     private Size Measure(string text, Typeface typeface, double fontSize, double? maxWidth)
     {
-        var formatted = new FormattedText(
-            text,
-            CultureInfo.CurrentCulture,
-            FlowDirection.LeftToRight,
-            typeface,
-            fontSize,
-            Brushes.Black,
-            _dpiY);
-
-        if (maxWidth.HasValue) formatted.MaxTextWidth = maxWidth.Value;
+        // Wrapped text is measured by the TextBlock that draws it, since FormattedText breaks some
+        // lines differently — see WrappedTextMeasure. One line has no breaks to disagree on.
+        // In the direction it is drawn in, as everything else about it is.
+        Size measured;
+        var direction = TextDirection.Of(text, _targetLanguage);
+        if (maxWidth is { } width)
+        {
+            measured = _wrappedMeasure.Measure(text, typeface, fontSize, width, flowDirection: direction);
+        }
+        else
+        {
+            var formatted = new FormattedText(
+                text,
+                CultureInfo.CurrentCulture,
+                direction,
+                typeface,
+                fontSize,
+                Brushes.Black,
+                _dpiY);
+            measured = new Size(formatted.Width, formatted.Height);
+        }
 
         // FormattedText reports the ink height, which for a single line of CJK sits noticeably
         // below the line box the TextBlock will actually lay out. Sizing the scrim from the ink
         // would clip descenders on the very first line.
-        return new Size(formatted.Width, Math.Max(formatted.Height, fontSize * LineHeightRatio));
+        return new Size(measured.Width, Math.Max(measured.Height, fontSize * LineHeightRatio));
 
     }
 
     private static bool IsLatinToCjk(string sourceLanguage, string targetLanguage) =>
-        sourceLanguage.Equals("EN", StringComparison.OrdinalIgnoreCase) &&
+        Services.Ocr.OcrLanguageRouter.IsLatinScript(sourceLanguage) &&
         (targetLanguage.StartsWith("ZH", StringComparison.OrdinalIgnoreCase) ||
          targetLanguage.Equals("JA", StringComparison.OrdinalIgnoreCase) ||
          targetLanguage.Equals("KO", StringComparison.OrdinalIgnoreCase));

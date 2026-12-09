@@ -8,6 +8,11 @@
     <SolidColorBrush x:Key="AppCardBg"         Color="#FFFFFF"/>
     <SolidColorBrush x:Key="AppBorder"         Color="#E0E0E0"/>
     <SolidColorBrush x:Key="AppSubtleBorder"   Color="#EBEBEB"/>
+    <!-- The 版本與更新 card in the title bar: white like the page, so the firmer edge and the shadow are what lift it. -->
+    <SolidColorBrush x:Key="UpdateCardBg"      Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="UpdateCardBorder"  Color="#D6D6D6"/>
+    <!-- The 1px between the rows of a group (Controls/AttachedRows): the section and its cards are both white here, so the seam is drawn in AppBorder's grey. -->
+    <SolidColorBrush x:Key="AppRowSeam"        Color="#E0E0E0"/>
 
     <!-- The light-theme half of AppInfoBg — see DarkTheme.xaml. Tinted rather than lifted here,
          because the card underneath is already white and there is nothing above it to lift to. -->
@@ -34,6 +39,14 @@
          such problem (#1A2E3D on #1C1C1C separates by 33 levels of blue), which is why only this
          theme moves. -->
     <SolidColorBrush x:Key="AppAccentSubtle"   Color="#DEEDFB"/>
+    <!-- The two ways an OpenAI setting sends, told apart at a glance on its tag: 標準 in the
+         accent, 整批 in a hue of its own beside it. The tag fills are see-through, so a tag
+         still shows on a row already filled with the accent for being chosen. -->
+    <SolidColorBrush x:Key="AppModeBatch"           Color="#0B7A69"/>
+    <SolidColorBrush x:Key="AppModeBatchTagBg"      Color="#220B7A69"/>
+    <SolidColorBrush x:Key="AppModeBatchTagBorder"  Color="#550B7A69"/>
+    <SolidColorBrush x:Key="AppModeSegmentTagBg"    Color="#220078D4"/>
+    <SolidColorBrush x:Key="AppModeSegmentTagBorder" Color="#550078D4"/>
 
     <!-- Interaction steps for AppAccentSubtle, for tonal surfaces that stay tonal on hover instead
          of flipping to the solid accent — a full-width nav card is far too large an area to flood
@@ -112,13 +125,30 @@
     <SolidColorBrush x:Key="ToolbarGroupHoverBg"   Color="#E0E0E0"/>
     <SolidColorBrush x:Key="ToolbarGroupPressedBg" Color="#D4D4D4"/>
 
+    <!-- The edge of a menu dropped from a floating bar - see DarkTheme.xaml. Dark rather than white
+         here, which would vanish into a near-white menu. -->
+    <SolidColorBrush x:Key="ToolbarMenuBorder"     Color="#1F000000"/>
+
     <!-- The pill that marks the chosen half of a two-way switch, riding inside the tray above. White
          on a grey tray is only a small step in value, so here it does take a hairline border —
          without it the pill dissolves into the tray on a bright desktop, which is exactly where this
          theme is used. -->
     <SolidColorBrush x:Key="ToolbarSegmentThumbBg"     Color="#FFFFFF"/>
     <SolidColorBrush x:Key="ToolbarSegmentThumbBorder" Color="#D8D8D8"/>
+
+    <!-- The 橫排／直排 switch: see DarkTheme for why the pill is tinted rather than grey. -->
+    <SolidColorBrush x:Key="ToolbarDirectionThumbBg"     Color="#CFE2F8"/>
+    <SolidColorBrush x:Key="ToolbarDirectionThumbBorder" Color="#6FA8E3"/>
+    <SolidColorBrush x:Key="ToolbarDirectionChosenFg"    Color="#005BB0"/>
+    <SolidColorBrush x:Key="ToolbarDirectionIdleFg"      Color="#6E6E6E"/>
     <Color x:Key="ToolbarShadowColor"          >#000000</Color>
+
+    <!-- What comes up over a control to name or explain it: ToolTip's own template and the
+         capture toolbar's label both draw with these, so the two read as one thing. -->
+    <SolidColorBrush x:Key="TooltipBg"     Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="TooltipBorder" Color="#D0D0D0"/>
+    <SolidColorBrush x:Key="TooltipFg"     Color="#1A1A1A"/>
+    <SolidColorBrush x:Key="TooltipFgDim"  Color="#5A5A5A"/>
 
     <!-- 替換翻譯's mark. The drawing it was made from is dark-interface artwork — pale plates with
          dark letters — and see DarkTheme.xaml, where it is kept exactly as drawn. It cannot be
@@ -160,22 +190,13 @@
 
     <!-- 漫畫直排模型's card — see DarkTheme.xaml. -->
     <LinearGradientBrush x:Key="MangaCardBg" StartPoint="0,0" EndPoint="1,1">
-        <GradientStop Offset="0" Color="#EAF3FF"/>
-        <GradientStop Offset="1" Color="#F3F8FF"/>
+        <GradientStop Offset="0"    Color="#DEEDFB"/>
+        <GradientStop Offset="0.62" Color="#FFFFFF"/>
     </LinearGradientBrush>
-    <RadialGradientBrush x:Key="MangaCardGlow" Center="1,0" GradientOrigin="1,0" RadiusX="1" RadiusY="1">
-        <GradientStop Offset="0"   Color="#2E3B82F6"/>
-        <GradientStop Offset="0.7" Color="#003B82F6"/>
-    </RadialGradientBrush>
-    <SolidColorBrush x:Key="MangaCardBorder"         Color="#240078D4"/>
-    <SolidColorBrush x:Key="MangaCardFg"             Color="#1B1B1F"/>
-    <SolidColorBrush x:Key="MangaCardColumn"         Color="#121B1B1F"/>
+    <SolidColorBrush x:Key="MangaCardBorder"         Color="#CFE4F8"/>
+    <SolidColorBrush x:Key="MangaCardFg"             Color="#1A1A1A"/>
     <SolidColorBrush x:Key="MangaCardChipBg"         Color="#0D000000"/>
     <SolidColorBrush x:Key="MangaCardChipBorder"     Color="#14000000"/>
-    <SolidColorBrush x:Key="MangaCardFeatureBg"      Color="#99FFFFFF"/>
-    <SolidColorBrush x:Key="MangaCardFeatureBorder"  Color="#1A0078D4"/>
-    <SolidColorBrush x:Key="MangaCardFeatureDivider" Color="#12000000"/>
-    <SolidColorBrush x:Key="MangaCardFeatureIcon"    Color="#0078D4"/>
     <SolidColorBrush x:Key="MangaCardTrack"          Color="#14000000"/>
     <SolidColorBrush x:Key="MangaCardReadyBg"        Color="#1A34C759"/>
     <SolidColorBrush x:Key="MangaCardReadyBorder"    Color="#4034C759"/>

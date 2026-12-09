@@ -29,9 +29,11 @@ public class HotkeyBindingsTests
     {
         // 取詞翻譯 shipped after the other three, so its default is the one that has to give way:
         // an existing installation may already have recorded Ctrl+Alt+Q somewhere else, and that is
-        // a combination its owner picked against one they have never seen.
+        // a combination its owner picked against one they have never seen. (New installations get
+        // Ctrl+C+C instead; an existing one keeps the Ctrl+Alt+Q stored here.)
         var settings = new AppSettings
         {
+            QuickLookupHotkeyInputKind = ShortcutInputKind.Keyboard,
             TranslationWindowHotkeyModifiers = CtrlAlt,
             TranslationWindowHotkeyVirtualKey = 0x51,
             TranslationWindowHotkeyDisplay = "Ctrl+Alt+Q",
@@ -162,7 +164,9 @@ public class HotkeyBindingsTests
 
         var resolved = HotkeyBindings.Resolve(settings);
         Assert.All(
-            resolved.Where(b => b.Action != HotkeyAction.Capture),
+            // 原文對照 and 隱藏譯文 start unset, so they hold nothing to clash with.
+            resolved.Where(b => b.Action is not
+                (HotkeyAction.Capture or HotkeyAction.RealtimeCompare or HotkeyAction.RealtimeHide)),
             binding => Assert.True(binding.IsActive));
     }
 
@@ -265,5 +269,285 @@ public class HotkeyBindingsTests
 
         Assert.True(HotkeyBindings.Resolve(settings)
             .Single(b => b.Action == HotkeyAction.RealtimePause).IsActive);
+    }
+
+    [Fact]
+    public void AKeySequenceIsReadBackAsItselfWhateverKeyIsStoredBesideIt()
+    {
+        // The keyboard fields keep whatever was recorded before; the kind is what decides.
+        var settings = new AppSettings
+        {
+            QuickLookupHotkeyInputKind = ShortcutInputKind.CtrlCC,
+            QuickTranslateHotkeyInputKind = ShortcutInputKind.CtrlDoubleTap,
+        };
+
+        Assert.Equal(
+            ShortcutTrigger.KeySequence(ShortcutInputKind.CtrlCC),
+            HotkeyBindings.TriggerFor(settings, HotkeyAction.QuickLookup));
+        Assert.Equal(
+            ShortcutTrigger.KeySequence(ShortcutInputKind.CtrlDoubleTap),
+            HotkeyBindings.TriggerFor(settings, HotkeyAction.QuickTranslate));
+        Assert.True(HotkeyBindings.IsBindable(ShortcutTrigger.KeySequence(ShortcutInputKind.CtrlCC)));
+    }
+
+    [Fact]
+    public void OneKeySequenceCannotDoTwoThings()
+    {
+        var settings = new AppSettings
+        {
+            QuickLookupHotkeyInputKind = ShortcutInputKind.CtrlCC,
+            QuickTranslateHotkeyInputKind = ShortcutInputKind.CtrlCC,
+        };
+
+        var replace = HotkeyBindings.Resolve(settings).Single(b => b.Action == HotkeyAction.QuickTranslate);
+
+        Assert.Equal(HotkeyAction.QuickLookup, replace.ShadowedBy);
+    }
+
+    [Fact]
+    public void TheCompareShortcutStartsUnset()
+    {
+        // #398: only the reader who flips between overlay and original needs it, so nobody is handed
+        // a combination they never asked for.
+        var compare = HotkeyBindings.Resolve(new AppSettings())
+            .Single(b => b.Action == HotkeyAction.RealtimeCompare);
+
+        Assert.False(compare.Enabled);
+        Assert.Empty(HotkeyBindings.KeysFor(new AppSettings(), HotkeyAction.RealtimeCompare));
+    }
+
+    [Fact]
+    public void TheCompareShortcutGivesWayToEveryOtherShortcut()
+    {
+        var settings = new AppSettings
+        {
+            RealtimeCompareHotkeyEnabled = true,
+            RealtimeCompareHotkeyModifiers = CtrlAlt,
+            RealtimeCompareHotkeyVirtualKey = 0x53,
+            RealtimeCompareHotkeyDisplay = "Ctrl+Alt+S",
+        };
+
+        var compare = HotkeyBindings.Resolve(settings).Single(b => b.Action == HotkeyAction.RealtimeCompare);
+
+        Assert.Equal(HotkeyAction.RealtimePause, compare.ShadowedBy);
+    }
+
+    [Fact]
+    public void TheHideShortcutStartsUnset()
+    {
+        var hide = HotkeyBindings.Resolve(new AppSettings())
+            .Single(b => b.Action == HotkeyAction.RealtimeHide);
+
+        Assert.False(hide.Enabled);
+        Assert.Equal("", HotkeyBindings.DisplayFor(new AppSettings(), HotkeyAction.RealtimeHide));
+        Assert.Empty(HotkeyBindings.KeysFor(new AppSettings(), HotkeyAction.RealtimeHide));
+    }
+
+    [Fact]
+    public void TheHideShortcutGivesWayToEveryOtherShortcutIncludingCompare()
+    {
+        var settings = new AppSettings
+        {
+            RealtimeCompareHotkeyEnabled = true,
+            RealtimeCompareHotkeyModifiers = CtrlAlt,
+            RealtimeCompareHotkeyVirtualKey = 0x48,
+            RealtimeCompareHotkeyDisplay = "Ctrl+Alt+H",
+            RealtimeHideHotkeyEnabled = true,
+            RealtimeHideHotkeyModifiers = CtrlAlt,
+            RealtimeHideHotkeyVirtualKey = 0x48,
+            RealtimeHideHotkeyDisplay = "Ctrl+Alt+H",
+        };
+
+        var resolved = HotkeyBindings.Resolve(settings);
+        var hide = resolved.Single(b => b.Action == HotkeyAction.RealtimeHide);
+        var compare = resolved.Single(b => b.Action == HotkeyAction.RealtimeCompare);
+
+        Assert.Equal(HotkeyAction.RealtimeCompare, hide.ShadowedBy);
+        Assert.True(compare.IsActive);
+    }
+
+    [Fact]
+    public void ASetHideShortcutIsLiveAndDrawnKeyByKey()
+    {
+        var settings = new AppSettings
+        {
+            RealtimeHideHotkeyEnabled = true,
+            RealtimeHideHotkeyModifiers = CtrlAlt,
+            RealtimeHideHotkeyVirtualKey = 0x48,
+            RealtimeHideHotkeyDisplay = "Ctrl+Alt+H",
+        };
+
+        var hide = HotkeyBindings.Resolve(settings).Single(b => b.Action == HotkeyAction.RealtimeHide);
+
+        Assert.True(hide.IsActive);
+        Assert.Equal(ShortcutTrigger.Keyboard(CtrlAlt, 0x48), hide.Trigger);
+        Assert.Equal(["Ctrl", "Alt", "H"], HotkeyBindings.KeysFor(settings, HotkeyAction.RealtimeHide));
+    }
+
+    [Fact]
+    public void AnUnsetShortcutLeavesItsCombinationForTheNextOne()
+    {
+        // Clearing replaced the switch, with the same rule: what is not set holds nothing, and its
+        // combination stays stored but out of the way.
+        var settings = new AppSettings
+        {
+            RealtimePauseHotkeyEnabled = false,
+            RealtimeCompareHotkeyEnabled = true,
+            RealtimeCompareHotkeyModifiers = CtrlAlt,
+            RealtimeCompareHotkeyVirtualKey = 0x53,
+            RealtimeCompareHotkeyDisplay = "Ctrl+Alt+S",
+        };
+
+        var compare = HotkeyBindings.Resolve(settings).Single(b => b.Action == HotkeyAction.RealtimeCompare);
+
+        Assert.True(compare.IsActive);
+        Assert.Equal("Ctrl+Alt+S", settings.RealtimePauseHotkeyDisplay);
+    }
+
+    [Fact]
+    public void KeysAreDrawnOneCapAtATime()
+    {
+        var settings = new AppSettings();
+
+        Assert.Equal(["Ctrl", "Alt", "S"], HotkeyBindings.KeysFor(settings, HotkeyAction.RealtimePause));
+        Assert.Equal(["Ctrl", "C", "C"], HotkeyBindings.KeysFor(settings, HotkeyAction.QuickLookup));
+    }
+
+    [Fact]
+    public void AnUnsetShortcutHasNoKeysEvenWithACombinationStored()
+    {
+        var settings = new AppSettings { RealtimePauseHotkeyEnabled = false };
+
+        Assert.Empty(HotkeyBindings.KeysFor(settings, HotkeyAction.RealtimePause));
+    }
+
+    private const uint Ctrl = 2;
+    private const uint VkC = 0x43;
+    private const uint VkV = 0x56;
+
+    [Fact]
+    public void TheCopyAndPasteThisApplicationSendsCannotBeShortcuts()
+    {
+        // 2026-11-20: 取詞翻譯 on Ctrl+C fired itself with its own copy until the desktop's input
+        // stopped. Refused for every shortcut — elsewhere it would take copy and paste from the system.
+        Assert.False(HotkeyBindings.IsBindable(ShortcutTrigger.Keyboard(Ctrl, VkC)));
+        Assert.False(HotkeyBindings.IsBindable(ShortcutTrigger.Keyboard(Ctrl, VkV)));
+    }
+
+    [Fact]
+    public void OnlyTheExactChordIsRefused()
+    {
+        // The chord is sent with every other modifier released, so these are never produced.
+        Assert.True(HotkeyBindings.IsBindable(ShortcutTrigger.Keyboard(Ctrl | 4, VkC))); // Ctrl+Shift+C
+        Assert.True(HotkeyBindings.IsBindable(ShortcutTrigger.Keyboard(CtrlAlt, VkV)));  // Ctrl+Alt+V
+        Assert.True(HotkeyBindings.IsBindable(ShortcutTrigger.Keyboard(Ctrl, 0x58)));    // Ctrl+X
+        Assert.True(HotkeyBindings.IsBindable(ShortcutTrigger.KeySequence(ShortcutInputKind.CtrlCC)));
+    }
+
+    [Fact]
+    public void RecordingCtrlCSaysHowCtrlCCIsPressed()
+    {
+        // Mostly reached by a second C that came too late for Ctrl+C+C.
+        Assert.Equal("S.Settings.HotkeyCopyRefused",
+            HotkeyBindings.RefusalKey(ShortcutTrigger.Keyboard(Ctrl, VkC)));
+        Assert.Equal("S.Settings.HotkeyPasteRefused",
+            HotkeyBindings.RefusalKey(ShortcutTrigger.Keyboard(Ctrl, VkV)));
+        Assert.Equal("S.Settings.HotkeyNeedsModifier",
+            HotkeyBindings.RefusalKey(ShortcutTrigger.Keyboard(0, 0x41)));
+        Assert.Null(HotkeyBindings.RefusalKey(ShortcutTrigger.Keyboard(CtrlAlt, 0x41)));
+        Assert.Null(HotkeyBindings.RefusalKey(ShortcutTrigger.KeySequence(ShortcutInputKind.CtrlCC)));
+    }
+
+    [Theory]
+    [InlineData(HotkeyAction.QuickLookup)]
+    [InlineData(HotkeyAction.QuickTranslate)]
+    [InlineData(HotkeyAction.Capture)]
+    public void AStoredCtrlCIsTreatedAsNotSetWithoutBeingRewritten(HotkeyAction action)
+    {
+        // The settings file the loop came from: 取詞翻譯 on Ctrl+C and switched on.
+        var settings = WithKeyboard(new AppSettings(), action, Ctrl, VkC, "Ctrl+C");
+
+        var binding = HotkeyBindings.Resolve(settings).Single(b => b.Action == action);
+
+        Assert.False(binding.Enabled);
+        Assert.False(binding.IsActive);
+        Assert.True(binding.Refused);
+        Assert.DoesNotContain(HotkeyBindings.Active(settings), b => b.Action == action);
+        Assert.Empty(HotkeyBindings.KeysFor(settings, action));
+
+        // Ignored, not rewritten: the stored values are exactly as they were.
+        Assert.Equal(ShortcutTrigger.Keyboard(Ctrl, VkC), HotkeyBindings.TriggerFor(settings, action));
+        Assert.Equal("Ctrl+C", HotkeyBindings.DisplayFor(settings, action));
+        if (action == HotkeyAction.QuickLookup) Assert.True(settings.QuickLookupHotkeyEnabled);
+    }
+
+    [Fact]
+    public void ARefusedShortcutHoldsNothing()
+    {
+        // Not set means not claiming: a lower shortcut on the same stored chord is not shadowed by it
+        // — it is refused on its own account instead.
+        var settings = WithKeyboard(new AppSettings(), HotkeyAction.QuickLookup, Ctrl, VkV, "Ctrl+V");
+        settings = WithKeyboard(settings, HotkeyAction.QuickTranslate, Ctrl, VkV, "Ctrl+V");
+
+        var replace = HotkeyBindings.Resolve(settings).Single(b => b.Action == HotkeyAction.QuickTranslate);
+
+        Assert.Null(replace.ShadowedBy);
+        Assert.True(replace.Refused);
+    }
+
+    [Fact]
+    public void AnUnsetShortcutIsNotReportedAsRefused()
+    {
+        var settings = WithKeyboard(new AppSettings(), HotkeyAction.QuickLookup, Ctrl, VkC, "Ctrl+C");
+        settings.QuickLookupHotkeyEnabled = false;
+
+        var lookup = HotkeyBindings.Resolve(settings).Single(b => b.Action == HotkeyAction.QuickLookup);
+
+        Assert.False(lookup.Enabled);
+        Assert.False(lookup.Refused);
+    }
+
+    private static AppSettings WithKeyboard(
+        AppSettings settings, HotkeyAction action, uint modifiers, uint vk, string display)
+    {
+        switch (action)
+        {
+            case HotkeyAction.Capture:
+                settings.HotkeyInputKind = ShortcutInputKind.Keyboard;
+                settings.HotkeyModifiers = modifiers;
+                settings.HotkeyVirtualKey = vk;
+                settings.HotkeyDisplay = display;
+                break;
+            case HotkeyAction.QuickLookup:
+                settings.QuickLookupHotkeyInputKind = ShortcutInputKind.Keyboard;
+                settings.QuickLookupHotkeyModifiers = modifiers;
+                settings.QuickLookupHotkeyVirtualKey = vk;
+                settings.QuickLookupHotkeyDisplay = display;
+                settings.QuickLookupHotkeyEnabled = true;
+                break;
+            case HotkeyAction.QuickTranslate:
+                settings.QuickTranslateHotkeyInputKind = ShortcutInputKind.Keyboard;
+                settings.QuickTranslateHotkeyModifiers = modifiers;
+                settings.QuickTranslateHotkeyVirtualKey = vk;
+                settings.QuickTranslateHotkeyDisplay = display;
+                settings.QuickTranslateHotkeyEnabled = true;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(action));
+        }
+
+        return settings;
+    }
+
+    [Fact]
+    public void AMouseButtonIsOneCapWithItsWholeName()
+    {
+        var settings = new AppSettings
+        {
+            RealtimePauseHotkeyInputKind = ShortcutInputKind.MouseX1,
+            RealtimePauseHotkeyDisplay = "滑鼠側鍵 1",
+        };
+
+        Assert.Equal(["滑鼠側鍵 1"], HotkeyBindings.KeysFor(settings, HotkeyAction.RealtimePause));
     }
 }

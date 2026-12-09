@@ -11,17 +11,16 @@ namespace OverTranslate.Services.Ocr.Manga;
 internal static class MangaPageLayout
 {
     /// <summary>
-    /// A block this many times longer than it is wide (either way round) is read by the column
-    /// pipeline rather than by manga-ocr.
+    /// A block this many times longer than it is wide (either way round) may be too long for the
+    /// manga models to read — see <see cref="IsLong"/>.
     /// </summary>
     /// <remarks>
-    /// manga-ocr squeezes every block into 224×224. A recap box of two small columns 79×738 is shrunk
-    /// seven times along its length and comes back as a sentence that is not on the page; a single
-    /// 1098px column loses characters. The three blocks that went wrong in the corpora were 9.3, 15.4
-    /// and 15.9; the longest balloon manga-ocr read correctly was 5.9 (ja2 マントの紋章で…). 6, 7 and
-    /// 8 measured the same; 4 sent six good ja2 balloons away and lost two sentences. A ratio does not
-    /// change with the resolution of the capture, which a length in pixels would. The wide case
-    /// catches the ja3 page-top title, which the column pipeline reads and manga-ocr does not.
+    /// Set for manga-ocr, which squeezed every block into 224×224: a recap box of two small columns
+    /// 79×738 came back as a sentence that is not on the page, and a single 1098px column lost
+    /// characters. The three blocks that went wrong in the corpora were 9.3, 15.4 and 15.9; the
+    /// longest balloon manga-ocr read correctly was 5.9 (ja2 マントの紋章で…). 6, 7 and 8 measured the
+    /// same; 4 sent six good ja2 balloons away and lost two sentences. A ratio does not change with
+    /// the resolution of the capture, which a length in pixels would.
     /// </remarks>
     internal const double LongBlockRatio = 7;
 
@@ -41,8 +40,26 @@ internal static class MangaPageLayout
     // Columns of one group sharing more than this much of the narrower one's width are one band.
     private const double BandOverlap = 0.5;
 
-    internal static bool IsLong(RectangleF block) =>
-        block.Height >= LongBlockRatio * block.Width || block.Width >= LongBlockRatio * block.Height;
+    /// <summary>
+    /// Whether a block is read by the column pipeline rather than by the manga models: a row
+    /// <see cref="LongBlockRatio"/> times as wide as tall, or a column that long with writing set
+    /// side by side in it (<see cref="LumaPage.WritingSideBySide"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>A single long column is the manga models' since CPT-flex: it keeps a block's shape
+    /// rather than squeezing it square. MEASURED on the vertical corpus at scale 1, the five long
+    /// columns read better or the same — ゼーリ工 → ゼーリエ, いヤいや → いやいや, a 『』 the column
+    /// pipeline lost — where the column pipeline had read them.</para>
+    ///
+    /// <para>Two long blocks read worse, and both have writing side by side: the zang recap box, two
+    /// small columns with furigana (80×740), came back as noise, and the ja3 cover's spine, a title
+    /// above three columns of credits (88×1019), lost the credits. Those stay with the column
+    /// pipeline, which finds the columns itself. A row stays there too: CPT-flex cannot read
+    /// English.</para>
+    /// </remarks>
+    internal static bool IsLong(RectangleF block, LumaPage? luma) =>
+        block.Width >= LongBlockRatio * block.Height ||
+        (block.Height >= LongBlockRatio * block.Width && (luma is null || luma.WritingSideBySide(block)));
 
     internal static bool RunsAcross(RectangleF block) => block.Width > AcrossRatio * block.Height;
 
@@ -110,7 +127,7 @@ internal static class MangaPageLayout
         for (int i = 0; i < blocks.Count; i++)
         {
             var block = blocks[i].Bounds;
-            if (RunsAcross(block)) continue;
+            if (blocks[i].Across) continue;
 
             int best = -1;
             for (int j = 0; j < bubbles.Count; j++)
@@ -285,7 +302,7 @@ internal static class MangaPageLayout
     /// </summary>
     private static OcrTextBlock Single(MangaBlock block, LumaPage? luma)
     {
-        var across = RunsAcross(block.Bounds);
+        var across = block.Across;
         var bounds = ToRect(block.Bounds);
         var glyph = GlyphSize(bounds, block.Text, across);
         var lines = across && luma is not null ? Lines(block, luma) : null;
@@ -386,7 +403,14 @@ internal static class MangaPageLayout
 }
 
 /// <summary>One block the manga models found and read.</summary>
-internal readonly record struct MangaBlock(RectangleF Bounds, string Text, double Confidence);
+/// <param name="Columns">
+/// Found to be columns and read as such (<see cref="MangaColumnCuts"/>): set down whatever its shape.
+/// </param>
+internal readonly record struct MangaBlock(RectangleF Bounds, string Text, double Confidence, bool Columns = false)
+{
+    /// <summary>Whether the block is a line of writing across the page (<see cref="MangaPageLayout.RunsAcross"/>).</summary>
+    internal bool Across => !Columns && MangaPageLayout.RunsAcross(Bounds);
+}
 
 /// <summary>A page in grey, one byte a pixel, row after row.</summary>
 internal sealed class LumaPage(byte[] pixels, int width, int height)
@@ -496,6 +520,91 @@ internal sealed class LumaPage(byte[] pixels, int width, int height)
 
         return false;
     }
+
+    /// <summary>
+    /// Whether a long column holds writing set side by side somewhere along it: cut into bands
+    /// <see cref="SideBySideBand"/> widths tall, a band whose ink falls in two runs across or more,
+    /// each at least <see cref="SideBySideRun"/> of its widest.
+    /// </summary>
+    /// <remarks>
+    /// <para>The ink is the minority side of Otsu's threshold over the block. Furigana beside a
+    /// column is a run about half as wide as the column's: not a second column. A band is asked
+    /// rather than the whole block, so that a title above narrow columns of credits still has its
+    /// columns found under it.</para>
+    ///
+    /// <para>MEASURED on the seven long columns of the vertical corpus at five scales (0.5–1.5): the
+    /// recap box and the spine have 4–5 and 3 such bands at every scale, the five single columns
+    /// none; furigana runs come out below 0.5 of the column's, so anything from 0.5 to 0.7 parts
+    /// them the same.</para>
+    ///
+    /// <para>The last band is as tall as the rest and ends at the block's foot. Cut short where the
+    /// box happened to stop, it held only the bottom edges of a character, apart: the single column of
+    /// zang 08 56 (ゼーリエ暗殺計画…) was sent to the column pipeline in 10 of 80 framings and
+    /// scales, mokuro-000b's in 1 of 5, every one of them by that band. Ending at the foot, none were;
+    /// the recap box, the spine and ja5a's narration, over 55 framings, twelve insets and up to eleven
+    /// scales each, kept as many bands side by side or more, never fewer than two.</para>
+    /// </remarks>
+    internal bool WritingSideBySide(RectangleF block) => SideBySideBands(block) >= 1;
+
+    /// <summary>How many of the bands <see cref="WritingSideBySide"/> asks have writing side by side.</summary>
+    internal int SideBySideBands(RectangleF block)
+    {
+        var box = Clip(block);
+        if (box.Width < 2 || box.Height < 2) return 0;
+
+        var (threshold, dark) = Ink(block);
+        int band = Math.Max(1, (int)(SideBySideBand * box.Width));
+        var profile = new int[box.Width];
+        int found = 0;
+        for (int next = box.Top; next < box.Bottom; next += band)
+        {
+            // The last band ends at the block's foot, as tall as the rest: a sliver left over holds
+            // only the edges of characters, which fall apart into runs of their own.
+            int top = Math.Max(box.Top, Math.Min(next, box.Bottom - band));
+            int bottom = Math.Min(box.Bottom, top + band);
+            Array.Clear(profile);
+            for (int y = top; y < bottom; y++)
+            for (int x = box.Left; x < box.Right; x++)
+                if (dark ? this[x, y] <= threshold : this[x, y] > threshold) profile[x - box.Left]++;
+
+            int floor = Math.Max(1, (int)(0.02 * (bottom - top)));
+            var runs = new List<int>();
+            int start = -1;
+            for (int x = 0; x <= box.Width; x++)
+            {
+                bool on = x < box.Width && profile[x] > floor;
+                if (on && start < 0) start = x;
+                else if (!on && start >= 0) { runs.Add(x - start); start = -1; }
+            }
+            if (runs.Count < 2) continue;
+            int widest = runs.Max();
+            if (runs.Count(run => run >= SideBySideRun * widest) >= 2) found++;
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// The ink of a block: Otsu's threshold over it, and which side is ink — the darker one
+    /// (at or below the threshold) unless it is the larger.
+    /// </summary>
+    internal (int Threshold, bool Dark) Ink(RectangleF block)
+    {
+        var box = Clip(block);
+        var histogram = new int[256];
+        for (int y = box.Top; y < box.Bottom; y++)
+        for (int x = box.Left; x < box.Right; x++)
+            histogram[this[x, y]]++;
+        int total = box.Width * box.Height, threshold = MangaColumnAngles.Otsu(histogram, total), below = 0;
+        for (int v = 0; v <= threshold; v++) below += histogram[v];
+        return (threshold, below <= total - below);
+    }
+
+    /// <summary>The height of a band <see cref="WritingSideBySide"/> asks, in widths of the block.</summary>
+    internal const double SideBySideBand = 2;
+
+    /// <summary>How wide a run of ink has to be, against the band's widest, to be writing of its own.</summary>
+    internal const double SideBySideRun = 0.6;
 
     private bool Ruled(int x, int y, bool dark) =>
         dark ? 255 - this[x, y] < RuleLevel : this[x, y] < RuleLevel;

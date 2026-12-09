@@ -27,8 +27,9 @@ public partial class TranslationPage : UserControl
     // True while shared settings are being reflected into the selectors, so their change events do
     // not write the same values back to disk one field at a time.
     private bool _reloadingPreferences;
-    // Monotonic id so a slow in-flight translation can't overwrite the result of a newer one.
-    private int _seq;
+    // So a slow in-flight translation can't overwrite the result of a newer one, and stops running
+    // once it no longer can — see LatestRequest.
+    private readonly LatestRequest _request = new();
     // Last input that translated successfully — lets us skip redundant identical re-translations.
     private (string Text, string Src, string Tgt, TranslationProvider Provider)? _lastDone;
 
@@ -58,6 +59,13 @@ public partial class TranslationPage : UserControl
     public TranslationPage()
     {
         InitializeComponent();
+        SourceTextBox.MaxLength = SourceTextLimit.MaxLength;
+
+        // A Persian translation reads right to left and starts at the box's right edge, whichever
+        // way it got into the box — see Layout.TextDirection. So does a Persian original, with
+        // Persian chosen as the source. Any other pair of languages leaves both boxes as they were.
+        TranslatedTextBox.TextChanged += (_, _) => UpdateTextDirections();
+        SourceTextBox.TextChanged += (_, _) => UpdateTextDirections();
 
         _debounce = new DispatcherTimer { Interval = DebounceDelay };
         _debounce.Tick += (_, _) => { _debounce.Stop(); _ = TranslateNowAsync(); };
@@ -116,7 +124,7 @@ public partial class TranslationPage : UserControl
         // never asked, and cannot be — the prompt it is sent belongs to the user, so the reply
         // cannot be made to carry a second field. Waiting is not going to help there.
         var openAiAutomatic =
-            SettingsService.Instance.Current.Provider == TranslationProvider.OpenAI &&
+            SettingsService.Instance.Current.Provider is TranslationProvider.OpenAI or TranslationProvider.LocalAI &&
             LanguageData.IsAutomaticSource(SrcLangBox.SelectedValue as string);
 
         var available = !openAiAutomatic && EffectiveSourceLanguage().Length > 0;
@@ -207,7 +215,10 @@ public partial class TranslationPage : UserControl
             // reaches the handlers as a change to nothing and would otherwise be saved as one.
             LocalizationService.BindLocalizedItems(SrcLangBox,  LanguageData.SourceLanguages);
             LocalizationService.BindLocalizedItems(TgtLangBox,  LanguageData.TargetLanguages);
-            LocalizationService.BindLocalizedItems(ProviderBox, LanguageData.Providers);
+            // Also where a change to which services are offered lands: the settings page is only
+            // reached by leaving this one, and coming back is what calls this.
+            OverTranslate.Controls.ProviderPicker.Bind(
+                ProviderBox, ProviderVisibility.MenuItems(settings, provider));
 
             SrcLangBox.SelectedValue = sourceLanguage;
             TgtLangBox.SelectedValue = targetLanguage;
@@ -241,7 +252,24 @@ public partial class TranslationPage : UserControl
         // The engine was asked about a pair that is no longer the one on screen.
         _detectedLang = "";
         RenderSourceActions();
+        UpdateTextDirections();
         RequestTranslate();
+    }
+
+    /// <summary>
+    /// Sets each box the way its text reads, in the language its picker says it is in — see
+    /// <see cref="Layout.TextDirection"/>.
+    /// </summary>
+    /// <remarks>
+    /// The pickers rather than what an engine detected: 自動 is never Persian here, so pasting text
+    /// with a stray Arabic letter into 自動 leaves the box as it was.
+    /// </remarks>
+    private void UpdateTextDirections()
+    {
+        SourceTextBox.FlowDirection = Layout.TextDirection.Of(
+            SourceTextBox.Text, SrcLangBox.SelectedValue as string);
+        TranslatedTextBox.FlowDirection = Layout.TextDirection.Of(
+            TranslatedTextBox.Text, TgtLangBox.SelectedValue as string);
     }
 
     // The target says nothing about what the source text is, so the detected language survives it.
@@ -250,6 +278,7 @@ public partial class TranslationPage : UserControl
     private void TgtLangBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_reloadingPreferences) SaveCurrentLanguageSelection();
+        UpdateTextDirections();
         RequestTranslate();
     }
 
@@ -278,7 +307,7 @@ public partial class TranslationPage : UserControl
         ClearDictionaryResult();
         if (string.IsNullOrWhiteSpace(SourceTextBox.Text))
         {
-            _seq++;               // cancel any in-flight result
+            _request.Supersede(); // cancel any in-flight result
             TranslatedTextBox.Text = "";
             _lastDone = null;
             SetTranslating(false);
@@ -335,9 +364,9 @@ public partial class TranslationPage : UserControl
     }
 
     /// <summary>
-    /// Translates the current source text with the chosen engine only (no hedge/fallback, per the
-    /// manual page's design): a timeout/failure shows an error + retry rather than switching engines.
-    /// Guarded by a sequence id so a stale result never overwrites a newer one.
+    /// Translates the current source text with the chosen engine only: a timeout/failure shows an
+    /// error + retry rather than switching engines. Guarded by a sequence id so a stale result
+    /// never overwrites a newer one.
     /// </summary>
     private async Task TranslateNowAsync()
     {
@@ -359,19 +388,20 @@ public partial class TranslationPage : UserControl
         var key = (text, srcLang, tgtLang, provider);
         if (_lastDone == key) return;   // identical to the last successful translation — skip
 
-        var seq = ++_seq;
+        var (seq, token) = _request.Start();
         ShowRetry(false);
         SetTranslating(true);
 
         try
         {
             var block = new OcrTextBlock(text, new Rect());
-            var (results, detected) = await _translationService.TranslateAsync([block], srcLang, tgtLang, apiKey);
-            if (seq != _seq) return;    // a newer request superseded this one — let it own the UI
+            var (results, detected) = await _translationService.TranslateAsync(
+                [block], srcLang, tgtLang, apiKey, cancellationToken: token);
+            if (!_request.IsCurrent(seq)) return;    // a newer request superseded this one — let it own the UI
 
             _detectedLang = detected ?? "";
             TranslatedTextBox.Text = results.FirstOrDefault()?.TranslatedText ?? "";
-            if (results.Any(block => block.Untranslated))
+            if (results.Any(result => result.Untranslated))
             {
                 SetTranslating(false);
                 SetStatus(LocalizationService.Get("S.Error.NotTranslated"), isError: true);
@@ -388,30 +418,29 @@ public partial class TranslationPage : UserControl
             RenderSourceActions();
 
             var dictionarySource = LanguageData.IsAutomaticSource(srcLang) ? _detectedLang : srcLang;
-            await LoadDictionaryAsync(seq, text, dictionarySource, tgtLang, provider);
+            await LoadDictionaryAsync(seq, token, text, dictionarySource, tgtLang, provider);
         }
         catch (Exception ex)
         {
-            if (seq != _seq) return;
+            if (!_request.IsCurrent(seq)) return;
             SetTranslating(false);
 
-            // This page sends to the chosen engine only, so any failure lands
-            // here verbatim — and the free endpoints fail in ways nobody documents (an answer that
-            // is not JSON, a 429 that is really a length limit). OverTranslate.Translation names the
-            // engine and the kind of failure, never the text. Catch everything and lead with
-            // a line that says what the user can actually do; keep the original text underneath
-            // so the cause is still reportable.
+            // This page sends to the chosen engine only, so any failure lands here verbatim — and
+            // the free endpoints fail in ways nobody documents (an answer that is not JSON, a 429
+            // that is really a length limit). OverTranslate.Translation names the engine and the
+            // kind of failure, never the text. Catch everything and show that text, so the cause is
+            // still reportable.
             SetStatus(
                 LocalizationService.Format(
                     "S.Translation.ProviderUnavailable",
-                    LanguageData.GetProviderDisplay(provider), ex.Message),
+                    ex.Message),
                 isError: true);
             ShowRetry(true);
         }
     }
 
     private async Task LoadDictionaryAsync(
-        int seq, string text, string sourceLang, string targetLang, TranslationProvider provider)
+        int seq, CancellationToken token, string text, string sourceLang, string targetLang, TranslationProvider provider)
     {
         if (sourceLang.Length == 0 || !DictionaryLookupEligibility.IsEligible(text)) return;
 
@@ -422,8 +451,8 @@ public partial class TranslationPage : UserControl
         try
         {
             var result = await _translationService.LookupDictionaryAsync(
-                text, sourceLang, targetLang, engine: provider);
-            if (seq != _seq) return;
+                text, sourceLang, targetLang, token, engine: provider);
+            if (!_request.IsCurrent(seq)) return;
 
             DictionaryLoadingBar.Visibility = Visibility.Collapsed;
             DictionaryView.Show(result);
@@ -436,7 +465,7 @@ public partial class TranslationPage : UserControl
             // Rich data is an enhancement to a translation that already succeeded. A dictionary
             // endpoint having a bad minute must not replace that answer with an error state.
             Log.Debug(ex, "Dictionary lookup did not complete");
-            if (seq == _seq)
+            if (_request.IsCurrent(seq))
             {
                 DictionaryLoadingBar.Visibility = Visibility.Collapsed;
                 DictionaryView.ShowMessage("S.Dictionary.Unavailable");
@@ -493,7 +522,10 @@ public partial class TranslationPage : UserControl
         _ttsActiveBtn = btn;
         UpdateTtsIcons();           // show ⏹ immediately on click (don't wait for the fetch)
         try { await _tts.SpeakAsync(text, lang); }
-        catch (Exception ex) { SetStatus(LocalizationService.Format("S.Translation.SpeakFailed", ex.Message), isError: true); }
+        catch (Exception ex)
+        {
+            SetStatus(LocalizationService.Format("S.Translation.SpeakFailed", TtsService.FailureText(ex, lang)), isError: true);
+        }
     }
 
     // StateChanged only needs to handle "stopped/ended/failed" — start is reflected on click.
@@ -535,7 +567,7 @@ public partial class TranslationPage : UserControl
     {
         _suppressAuto = true;
         _debounce.Stop();
-        _seq++;
+        _request.Supersede();
 
         SourceTextBox.Text     = sourceText;
         TranslatedTextBox.Text = translatedText;
@@ -565,6 +597,7 @@ public partial class TranslationPage : UserControl
     public void Teardown()
     {
         _debounce.Stop();
+        _request.Supersede();
         _tts.Dispose();
     }
 
@@ -603,11 +636,13 @@ public partial class TranslationPage : UserControl
     {
         LocalizationService.BindLocalizedItems(SrcLangBox,  LanguageData.SourceLanguages);
         LocalizationService.BindLocalizedItems(TgtLangBox,  LanguageData.TargetLanguages);
-        LocalizationService.BindLocalizedItems(ProviderBox, LanguageData.Providers);
+        var settings = SettingsService.Instance.Current;
+        OverTranslate.Controls.ProviderPicker.Bind(
+            ProviderBox, ProviderVisibility.MenuItems(settings, settings.Provider));
 
         SrcLangBox.SelectedValue  = LanguageData.GetValidSourceCode(sourceLang);
         TgtLangBox.SelectedValue  = LanguageData.GetValidTargetCode(targetLang);
-        ProviderBox.SelectedValue = SettingsService.Instance.Current.Provider;
+        ProviderBox.SelectedValue = settings.Provider;
         if (ProviderBox.SelectedValue == null) ProviderBox.SelectedIndex = 0;
     }
 
@@ -619,10 +654,6 @@ public partial class TranslationPage : UserControl
         SettingsService.Instance.Save();
     }
 
-    private static void SaveProviderSelection(TranslationProvider provider)
-    {
-        var settings = SettingsService.Instance.Current;
-        settings.Provider = provider;
-        SettingsService.Instance.Save();
-    }
+    private static void SaveProviderSelection(TranslationProvider provider) =>
+        SettingsService.Instance.UpdateProvider(provider);
 }

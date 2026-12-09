@@ -70,6 +70,7 @@ public class StringsParityTests
         EnglishFile,
         "Strings.ja.xaml",
         "Strings.ko.xaml",
+        "Strings.ru.xaml",
     ];
 
     /// <summary>The dictionaries held against the authored one, which is every other one.</summary>
@@ -223,7 +224,7 @@ public class StringsParityTests
         var referenced = KeysReferencedInSource().Keys.ToHashSet();
 
         var orphans = Load(ChineseFile).Keys
-            .Where(key => !referenced.Contains(key))
+            .Where(key => !referenced.Contains(key) && !DefinedAheadOfUse.Contains(key))
             .Order()
             .ToList();
 
@@ -234,15 +235,41 @@ public class StringsParityTests
     }
 
     /// <summary>
+    /// Keys whose final copy is in, translated, ahead of the control that shows them — so the
+    /// copy and the control can land separately. Each one comes off this list as soon as it is
+    /// used: <see cref="Keys_defined_ahead_of_use_are_not_used_yet"/> says when.
+    /// </summary>
+    private static readonly HashSet<string> DefinedAheadOfUse = [];
+
+    [Fact]
+    public void Keys_defined_ahead_of_use_are_not_used_yet()
+    {
+        var referenced = KeysReferencedInSource().Keys.ToHashSet();
+        var defined = Load(ChineseFile).Keys.ToHashSet();
+
+        Assert.All(DefinedAheadOfUse, key =>
+        {
+            Assert.True(defined.Contains(key), $"{key} is not defined any more; take it off DefinedAheadOfUse");
+            Assert.False(referenced.Contains(key), $"{key} is used now; take it off DefinedAheadOfUse");
+        });
+    }
+
+    /// <summary>
     /// The OpenAI hint is the only place the interface tells anyone that a local model is an
-    /// option, and Ollama is the route it points at. Losing that in one language loses it for
-    /// those users entirely.
+    /// option, and that Ollama is only one way to get there: the guide walks through Ollama, but
+    /// anything that speaks the OpenAI API — local or cloud — works. Losing the examples in one
+    /// language loses that for those users entirely.
     /// </summary>
     [Fact]
-    public void OpenAi_hint_recommends_Ollama_in_every_language()
+    public void OpenAi_hint_names_local_and_cloud_examples_in_every_language()
     {
         foreach (var file in AllFiles)
-            Assert.Contains("Ollama", Load(file)["S.Provider.OpenAIHint"]);
+        {
+            var hint = Load(file)["S.Provider.OpenAIHint"];
+            Assert.Contains("Ollama", hint);
+            Assert.Contains("LM Studio", hint);
+            Assert.Contains("OpenRouter", hint);
+        }
     }
 
     /// <summary>
@@ -308,6 +335,7 @@ public class StringsParityTests
     [InlineData("Strings.en.xaml", "(?i)floating (?!bar)", "floating bar")]
     [InlineData("Strings.ja.xaml", "フローティング(?!バー)", "フローティングバー")]
     [InlineData("Strings.ko.xaml", "플로팅(?! 바)", "플로팅 바")]
+    [InlineData("Strings.ru.xaml", "(?i)плавающ(?!(ая|ую|ей|ой) панел)", "плавающая панель")]
     public void The_floating_bar_is_called_the_same_thing_everywhere(
         string file, string pattern, string agreedName)
     {
@@ -346,6 +374,7 @@ public class StringsParityTests
     [InlineData("Strings.zh-Hans.xaml", "(?i)(?<!System )(?<!User )prompt", "提示词")]
     [InlineData("Strings.ja.xaml", "(?i)(?<!System )(?<!User )prompt", "プロンプト")]
     [InlineData("Strings.ko.xaml", "(?i)(?<!System )(?<!User )prompt", "프롬프트")]
+    [InlineData("Strings.ru.xaml", "(?i)(?<!System )(?<!User )prompt", "промпт")]
     // English says "prompt" and not a synonym for it: "wording" and "instruction" are both what it
     // was called at one point or another in the code that produces this string.
     [InlineData("Strings.en.xaml", "(?i)wording|(?i)instruction", "prompt")]

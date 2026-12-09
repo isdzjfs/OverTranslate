@@ -27,7 +27,7 @@
 <link rel="icon" type="image/svg+xml" href="../images/icon.svg" />
 <link rel="apple-touch-icon" sizes="180x180" href="../images/icon/apple-touch-icon.png" />
 <link rel="preconnect" href="https://img.shields.io" />
-<link rel="stylesheet" href="../site/styles.css?v=a651649ecc" />
+<link rel="stylesheet" href="../site/styles.css?v=8471a6b84e" />
 <script>
   (function () {
     var d = document.documentElement;
@@ -173,22 +173,22 @@
       </li>
       <li class="card">
         <a class="card__link" href="#realtime">
-          <span class="card__kbd" data-i18n="features.realtime.launch">메인 창에서 시작</span>
+          <span class="card__kbd">Ctrl + Alt + S</span>
           <h3 data-i18n="features.realtime.title">실시간 번역</h3>
           <p data-i18n="features.realtime.body">영상, 게임, 만화의 영역을 지정하면 글자를 계속 인식해 번역문을 그 자리에 겹쳐 보여 줍니다.</p>
         </a>
       </li>
       <li class="card">
         <a class="card__link" href="#lookup">
-          <span class="card__kbd">Ctrl + Alt + Q</span>
-          <h3 data-i18n="features.lookup.title">빠른 조회</h3>
+          <span class="card__kbd">Ctrl + C + C</span>
+          <h3 data-i18n="features.lookup.title">팝업 번역</h3>
           <p data-i18n="features.lookup.body">텍스트를 선택하면 작은 번역 창이 열리며, 고정해 계속 띄워 둘 수도 있습니다.</p>
         </a>
       </li>
       <li class="card">
         <a class="card__link" href="#quick-translate">
           <span class="card__kbd">Ctrl + Alt + E</span>
-          <h3 data-i18n="features.quick.title">빠른 번역</h3>
+          <h3 data-i18n="features.quick.title">대치 번역</h3>
           <p data-i18n="features.quick.body">텍스트를 선택하고 단축키를 누르면 그 자리에서 번역문으로 바뀝니다.</p>
         </a>
       </li>
@@ -201,7 +201,20 @@
       </li>
     </ul>
 
-    <p class="note reveal" data-i18n="features.note">이 사이트의 앱 화면은 모두 번체 중국어로 표시했습니다. 실제 화면은 繁體中文, 简体中文, English, 日本語, 한국어로 바꿀 수 있습니다.</p>
+    <details class="note note--langs reveal">
+      <summary>
+        <span data-i18n="features.note">이 사이트의 앱 화면은 모두 번체 중국어로 표시했습니다. 실제 화면은 여러 언어로 바꿀 수 있습니다.</span>
+        <span class="note__more" data-i18n="features.note.more">지원하는 인터페이스 언어 보기</span>
+      </summary>
+      <ul class="langlist">
+        <li lang="zh-Hant">繁體中文</li>
+        <li lang="zh-Hans">简体中文</li>
+        <li lang="en">English</li>
+        <li lang="ja">日本語</li>
+        <li lang="ko">한국어</li>
+        <li lang="ru">Русский</li>
+      </ul>
+    </details>
   </div>
 </section>
 
@@ -211,7 +224,27 @@
       <div class="split__text reveal">
         <p class="kicker" data-i18n="capture.kicker">캡처 번역</p>
         <h2 class="h2" data-i18n="capture.title">영역을 지정하면 번역문이 원문 위를 덮습니다</h2>
-        <p data-i18n="capture.body1">단축키를 누르고 번역할 영역을 지정하면 화면의 글자를 OCR로 인식해 번역합니다. 웹 페이지, PDF, 이미지, 만화, 영상, 게임에서 쓸 수 있고 번체 중국어, 간체 중국어, 영어, 일본어, 한국어를 자동으로 인식합니다.</p>
+        <p data-i18n="capture.body1">단축키로 영역을 지정하면 화면의 글자를 인식해 번역합니다. 웹 페이지, PDF, 이미지, 만화, 영상, 게임에서 모두 쓸 수 있습니다.</p>
+        <!-- data-collapse：只先列出前幾個，其餘收在「查看全部」後面，展開後同一顆可以再收起。
+             語言會一直加，全列出來會擠成一大片；沒有 JS 時照樣全部顯示。 -->
+        <div class="langs" data-collapse="5">
+          <span class="langs__label" data-i18n="capture.langs.label">인식 언어</span>
+          <ul class="langs__list">
+            <li data-i18n="capture.langs.zht">번체 중국어</li>
+            <li data-i18n="capture.langs.zhs">간체 중국어</li>
+            <li data-i18n="capture.langs.en">영어</li>
+            <li data-i18n="capture.langs.ja">일본어</li>
+            <li data-i18n="capture.langs.ko">한국어</li>
+            <li data-i18n="capture.langs.de">독일어</li>
+            <li data-i18n="capture.langs.es">스페인어</li>
+            <li data-i18n="capture.langs.fr">프랑스어</li>
+            <li data-i18n="capture.langs.it">이탈리아어</li>
+            <li data-i18n="capture.langs.pt">포르투갈어</li>
+            <li data-i18n="capture.langs.ru">러시아어</li>
+            <li data-i18n="capture.langs.uk">우크라이나어</li>
+            <li class="langs__toggle" hidden><button type="button" class="langs__more" aria-expanded="false" data-less="접기" data-i18n-attr="data-less|capture.langs.less" data-i18n="capture.langs.more">모두 보기</button></li>
+          </ul>
+        </div>
         <aside class="aside">
           <p data-i18n="capture.tray">메인 창은 닫아도 됩니다. 프로그램이 시스템 트레이에 상주하므로 평소에 계속 띄워 둘 필요가 없습니다.</p>
         </aside>
@@ -219,7 +252,7 @@
 
       <div class="split__media reveal">
         <figure class="shot shot--plain">
-          <img src="../images/翻譯比對圖.png" width="1407" height="966" alt="영어 검색 결과의 번역 전후 비교" data-i18n-attr="alt|shot.capture.overview" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/翻譯比對圖.png" width="1301" height="948" alt="영어 검색 결과의 번역 전후 비교" data-i18n-attr="alt|shot.capture.overview" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -241,9 +274,9 @@
       </figure>
       <figure class="shot">
         <div class="compare compare--comic" data-compare>
-          <img class="compare__img" src="../images/截圖翻譯1-後.png" width="842" height="1305" alt="만화를 번역한 화면" data-i18n-attr="alt|shot.comicpage.after" loading="lazy" decoding="async" />
+          <img class="compare__img" src="../images/截圖翻譯1-後.png" width="872" height="1344" alt="만화를 번역한 화면" data-i18n-attr="alt|shot.comicpage.after" loading="lazy" decoding="async" />
           <div class="compare__clip">
-            <img class="compare__img" src="../images/截圖翻譯1-前.png" width="842" height="1305" alt="번역 전 일본어 만화" data-i18n-attr="alt|shot.comicpage.before" loading="lazy" decoding="async" />
+            <img class="compare__img" src="../images/截圖翻譯1-前.png" width="872" height="1344" alt="번역 전 일본어 만화" data-i18n-attr="alt|shot.comicpage.before" loading="lazy" decoding="async" />
           </div>
           <span class="compare__tag compare__tag--before" data-i18n="compare.before">원문</span>
           <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
@@ -262,12 +295,12 @@
         <ul class="ticks">
           <li><strong data-i18n="capture.tool1.title">텍스트 복사</strong><span data-i18n="capture.tool1.body">번역하지 않고 인식한 글자를 그대로 클립보드로 복사합니다.</span></li>
           <li><strong data-i18n="capture.tool2.title">스크린샷</strong><span data-i18n="capture.tool2.body">지정한 영역을 클립보드로 복사하고, 설정에서 「스크린샷 저장」을 켜면 파일로도 저장합니다.</span></li>
-          <li><strong data-i18n="capture.tool3.title">표시</strong><span data-i18n="capture.tool3.body">펜 도구로 캡처 위에 직접 표시한 뒤, 그대로 복사하거나 저장할 수 있습니다.</span></li>
+          <li><strong data-i18n="capture.tool3.title">표시</strong><span data-i18n="capture.tool3.body">펜, 텍스트 등의 도구로 캡처 위에 직접 표시한 뒤, 그대로 복사하거나 저장할 수 있습니다.</span></li>
         </ul>
       </div>
       <div class="split__media">
         <figure class="shot shot--plain">
-          <img src="../images/截圖翻譯-標記.png" width="1504" height="542" alt="캡처 툴바의 표시 기능" data-i18n-attr="alt|shot.annotate" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/截圖翻譯-標記.png" width="1295" height="815" alt="캡처 툴바의 표시 기능" data-i18n-attr="alt|shot.annotate" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -288,32 +321,62 @@
         <p data-i18n="realtime.fact1.body">전체 화면을 가져오거나 특정 창만 지정할 수 있습니다.</p>
       </div>
       <div class="fact">
-        <h3 data-i18n="realtime.fact2.title">언제든 일시 정지와 재개</h3>
-        <p data-i18n="realtime.fact2.body">일시 정지하면 종료하지 않고 원문을 볼 수 있습니다.</p>
+        <h3 data-i18n="realtime.fact2.title">번역 중에도 언제든 조정</h3>
+        <p data-i18n="realtime.fact2.body">번역 서비스, 언어, 표시 모양을 바로 바꿀 수 있어 다시 시작할 필요가 없습니다.</p>
       </div>
     </div>
 
     <div class="tabs__float" data-tabs-float>
-      <span class="tabs__float-label" data-i18n="realtime.mode.float">모드</span>
-      <button type="button" data-tab-go="tab-prose" tabindex="-1" data-i18n="realtime.mode.prose">자막 / 만화</button>
-      <button type="button" data-tab-go="tab-ui" tabindex="-1" data-i18n="realtime.mode.ui">게임 / UI</button>
+      <span class="tabs__float-label" data-i18n="realtime.mode.float">유형</span>
+      <button type="button" data-tab-go="tab-prose" tabindex="-1" data-i18n="realtime.mode.prose">자막·만화</button>
+      <button type="button" data-tab-go="tab-ui" tabindex="-1" data-i18n="realtime.mode.ui">게임·UI</button>
     </div>
 
     <div class="tabs reveal" data-tabs>
-      <h3 class="tabs__title" data-i18n="realtime.mode.title">화면 내용에 맞는 모드를 선택하세요</h3>
-      <div class="tabs__bar" role="tablist" aria-label="실시간 번역 모드" data-i18n-attr="aria-label|a11y.tabs">
+      <h3 class="tabs__title" data-i18n="realtime.mode.title">화면 유형별 예시</h3>
+      <div class="tabs__bar" role="tablist" aria-label="화면 유형" data-i18n-attr="aria-label|a11y.tabs">
         <span class="tabs__ink" data-tabs-ink aria-hidden="true"></span>
-        <button type="button" role="tab" id="tab-prose" aria-controls="panel-prose" aria-selected="true" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.prose">자막 / 만화</span><span class="tabs__hint" data-i18n="realtime.mode.prose.hint">영상 자막, 스토리 대사, 만화</span></button>
-        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" tabindex="-1" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.ui">게임 / UI</span><span class="tabs__hint" data-i18n="realtime.mode.ui.hint">게임 UI, 채팅창, 메뉴</span></button>
+        <button type="button" role="tab" id="tab-prose" aria-controls="panel-prose" aria-selected="true" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.prose">자막·만화</span><span class="tabs__hint" data-i18n="realtime.mode.prose.hint">영상 자막, 스토리 대사, 만화</span></button>
+        <button type="button" role="tab" id="tab-ui" aria-controls="panel-ui" aria-selected="false" tabindex="-1" data-tab><span class="tabs__radio" aria-hidden="true"></span><span class="tabs__name" data-i18n="realtime.mode.ui">게임·UI</span><span class="tabs__hint" data-i18n="realtime.mode.ui.hint">게임 UI, 채팅창, 메뉴</span></button>
       </div>
 
       <div class="tabs__panel" id="panel-prose" role="tabpanel" aria-labelledby="tab-prose" data-tabpanel>
+        <div class="grid2 prose__screens">
+          <figure class="shot">
+            <div class="compare compare--video" data-compare>
+              <img class="compare__img" src="../images/即時翻譯1-對話遊戲翻譯.png" width="1920" height="1081" alt="게임 캐릭터 대사를 실시간 번역한 화면" data-i18n-attr="alt|shot.story1.after" loading="lazy" decoding="async" />
+              <div class="compare__clip">
+                <img class="compare__img" src="../images/即時翻譯1-對話遊戲框.png" width="1920" height="1081" alt="게임 캐릭터 대사 영역을 지정한 화면" data-i18n-attr="alt|shot.story1.before" loading="lazy" decoding="async" />
+              </div>
+              <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
+              <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
+              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="끌어서 원문과 번역문 비교하기" data-i18n-attr="aria-label|a11y.compare">
+                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+              </div>
+            </div>
+            <figcaption class="src" data-i18n-html="realtime.cap.story1">게임 화면 출처: <a href="https://store.steampowered.com/app/1145360/" target="_blank" rel="noopener">Hades</a></figcaption>
+          </figure>
+          <figure class="shot">
+            <div class="compare compare--video" data-compare>
+              <img class="compare__img" src="../images/即時翻譯2-對話遊戲翻譯.png" width="2560" height="1440" alt="게임 스토리 대사를 실시간 번역한 화면" data-i18n-attr="alt|shot.story2.after" loading="lazy" decoding="async" />
+              <div class="compare__clip">
+                <img class="compare__img" src="../images/即時翻譯2-對話遊戲框.png" width="2560" height="1440" alt="게임 스토리 대사 영역을 지정한 화면" data-i18n-attr="alt|shot.story2.before" loading="lazy" decoding="async" />
+              </div>
+              <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
+              <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
+              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="끌어서 원문과 번역문 비교하기" data-i18n-attr="aria-label|a11y.compare">
+                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+              </div>
+            </div>
+            <figcaption class="src" data-i18n-html="realtime.cap.story2">게임 화면 출처: <a href="https://store.steampowered.com/app/3101040" target="_blank" rel="noopener">《마법소녀의 마녀재판》</a></figcaption>
+          </figure>
+        </div>
         <div class="grid2 prose__comics">
           <figure class="shot">
             <div class="compare compare--comicai" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-漫畫翻譯.png" width="786" height="1291" alt="AI 생성 만화를 실시간 번역한 화면" data-i18n-attr="alt|shot.comicai.after" loading="lazy" decoding="async" />
+              <img class="compare__img" src="../images/即時翻譯-漫畫翻譯.png" width="860" height="1293" alt="AI 생성 만화를 실시간 번역한 화면" data-i18n-attr="alt|shot.comicai.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-漫畫框.png" width="786" height="1291" alt="AI 생성 만화 영역을 지정한 화면" data-i18n-attr="alt|shot.comicai.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯-漫畫框.png" width="860" height="1293" alt="AI 생성 만화 영역을 지정한 화면" data-i18n-attr="alt|shot.comicai.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
@@ -325,9 +388,9 @@
           </figure>
           <figure class="shot">
             <div class="compare compare--tall" data-compare>
-              <img class="compare__img" src="../images/即時翻譯1-漫畫翻譯.png" width="1048" height="1343" alt="만화를 실시간 번역한 화면" data-i18n-attr="alt|shot.comic.after" loading="lazy" decoding="async" />
+              <img class="compare__img" src="../images/即時翻譯1-漫畫翻譯.png" width="960" height="1394" alt="만화를 실시간 번역한 화면" data-i18n-attr="alt|shot.comic.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯1-漫畫框.png" width="1048" height="1343" alt="번역 전 일본어 만화" data-i18n-attr="alt|shot.comic.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯1-漫畫框.png" width="960" height="1394" alt="번역 전 일본어 만화" data-i18n-attr="alt|shot.comic.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
@@ -336,36 +399,6 @@
               </div>
             </div>
             <figcaption class="src" data-i18n-html="realtime.cap.comic">만화 출처: <a href="https://x.com/kiyo_mariari/status/2101991547877429535?s=20" target="_blank" rel="noopener">@kiyo_mariari</a></figcaption>
-          </figure>
-        </div>
-        <div class="grid2 prose__screens">
-          <figure class="shot">
-            <div class="compare compare--video" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-影片翻譯.png" width="1920" height="1080" alt="영상 자막을 실시간 번역한 화면" data-i18n-attr="alt|shot.video.after" loading="lazy" decoding="async" />
-              <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-影片框.png" width="1920" height="1080" alt="영상 자막 영역을 지정한 화면" data-i18n-attr="alt|shot.video.before" loading="lazy" decoding="async" />
-              </div>
-              <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
-              <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
-              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="끌어서 원문과 번역문 비교하기" data-i18n-attr="aria-label|a11y.compare">
-                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
-              </div>
-            </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.video">영상 출처: <a href="https://www.youtube.com/watch?v=Tsmf4dkigbw" target="_blank" rel="noopener">BanG Dream! Girls Band Party!☆PICO～OHMORI～</a></figcaption>
-          </figure>
-          <figure class="shot">
-            <div class="compare compare--video" data-compare>
-              <img class="compare__img" src="../images/即時翻譯2-對話遊戲翻譯.png" width="2557" height="1437" alt="게임 스토리 대사를 실시간 번역한 화면" data-i18n-attr="alt|shot.story2.after" loading="lazy" decoding="async" />
-              <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯2-對話遊戲框.png" width="2557" height="1437" alt="게임 스토리 대사 영역을 지정한 화면" data-i18n-attr="alt|shot.story2.before" loading="lazy" decoding="async" />
-              </div>
-              <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
-              <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
-              <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="끌어서 원문과 번역문 비교하기" data-i18n-attr="aria-label|a11y.compare">
-                <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
-              </div>
-            </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.story2">게임 화면 출처: <a href="https://store.steampowered.com/app/3101040" target="_blank" rel="noopener">《마법소녀의 마녀재판》</a></figcaption>
           </figure>
         </div>
       </div>
@@ -391,10 +424,10 @@
             <figcaption class="src" data-i18n-html="realtime.cap.chat">게임 화면 출처: <a href="https://store.steampowered.com/app/1056640/Phantasy_Star_Online_2_New_Genesis/" target="_blank" rel="noopener">Phantasy Star Online 2 New Genesis</a></figcaption>
           </figure>
           <figure class="shot">
-            <div class="compare" data-compare>
-              <img class="compare__img" src="../images/即時翻譯-遊戲翻譯.png" width="2557" height="1437" alt="게임 UI를 실시간 번역한 화면" data-i18n-attr="alt|shot.game.after" loading="lazy" decoding="async" />
+            <div class="compare compare--menu" data-compare>
+              <img class="compare__img" src="../images/即時翻譯-遊戲翻譯.png" width="989" height="679" alt="게임 UI를 실시간 번역한 화면" data-i18n-attr="alt|shot.game.after" loading="lazy" decoding="async" />
               <div class="compare__clip">
-                <img class="compare__img" src="../images/即時翻譯-遊戲翻譯框.png" width="2557" height="1437" alt="게임 UI 영역을 지정한 화면" data-i18n-attr="alt|shot.game.before" loading="lazy" decoding="async" />
+                <img class="compare__img" src="../images/即時翻譯-遊戲翻譯框.png" width="989" height="679" alt="게임 UI 영역을 지정한 화면" data-i18n-attr="alt|shot.game.before" loading="lazy" decoding="async" />
               </div>
               <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
               <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
@@ -402,21 +435,48 @@
                 <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
               </div>
             </div>
-            <figcaption class="src" data-i18n-html="realtime.cap.game">게임 화면 출처: <a href="https://store.steampowered.com/app/774801/Crab_Champions/" target="_blank" rel="noopener">Crab Champions</a></figcaption>
+            <figcaption class="src" data-i18n-html="realtime.cap.game">게임 화면 출처: <a href="https://game.watch.impress.co.jp/docs/news/417727.html" target="_blank" rel="noopener">FINAL FANTASY IV Complete Collection</a></figcaption>
           </figure>
         </div>
       </div>
     </div>
     <p class="shots__note reveal" data-i18n="compare.note">위 번역 비교는 모두 OverTranslate를 실제로 실행한 결과입니다.</p>
 
+    <div class="split split--reverse split--media-wide subsection reveal">
+      <div class="split__text">
+        <h3 class="h3" data-i18n="realtime.side.title">원문 대조, 번역문은 따로 표시</h3>
+        <p data-i18n="realtime.side.body">플로팅 바의 「원문 대조」를 켜면 원래 화면은 그대로 두고 번역문을 별도의 대조 상자에 표시해, 원문과 번역 결과를 비교하기 쉽습니다.</p>
+        <aside class="aside">
+          <p data-i18n="realtime.side.note">대조 상자는 자유롭게 드래그하거나 크기를 조절할 수 있고, 블록별로 닫을 수도 있습니다.</p>
+        </aside>
+      </div>
+      <div class="split__media">
+        <figure class="shot">
+          <div class="compare compare--video" data-compare>
+            <img class="compare__img" src="../images/即時翻譯-原文對照0-後.png" width="1919" height="1079" alt="원문은 그대로 두고 번역문을 아래 대조 상자에 표시한 화면" data-i18n-attr="alt|shot.side.after" loading="lazy" decoding="async" />
+            <div class="compare__clip">
+              <img class="compare__img" src="../images/即時翻譯-原文對照0-前.png" width="1919" height="1079" alt="읽기 영역과 원문 대조 상자를 지정하는 화면" data-i18n-attr="alt|shot.side.before" loading="lazy" decoding="async" />
+            </div>
+            <span class="compare__tag compare__tag--before" data-i18n="compare.select">영역 지정</span>
+            <span class="compare__tag compare__tag--after" data-i18n="compare.after">번역문</span>
+            <div class="compare__handle" data-compare-handle role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" aria-label="끌어서 원문과 번역문 비교하기" data-i18n-attr="aria-label|a11y.compare">
+              <span class="compare__grip" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M10 8.5 6.5 12l3.5 3.5M14 8.5l3.5 3.5L14 15.5"/></svg></span>
+            </div>
+          </div>
+          <figcaption class="src" data-i18n-html="realtime.cap.side">영상 출처: <a href="https://www.youtube.com/watch?v=nPv1dBYawZQ" target="_blank" rel="noopener">millsage「everscape」</a></figcaption>
+        </figure>
+      </div>
+    </div>
+
     <div class="split subsection reveal">
       <div class="split__text">
-        <h3 class="h3" data-i18n="realtime.look.title">표시 방식은 원하는 대로 조정</h3>
-        <p data-i18n="realtime.look.body">글자 색과 배경색은 자동과 고정 중에서 고를 수 있고, 배경 투명도와 테두리, 미리 보기도 조정할 수 있습니다.</p>
+        <h3 class="h3" data-i18n="realtime.look.title">번역 중에도 언제든 조정</h3>
+        <p data-i18n="realtime.look.body">플로팅 바에서 번역 서비스와 언어를 바꾸고 모드와 표시 모양을 조정할 수 있으며, 번역문을 숨겨 원래 화면을 보거나 일시 정지할 수도 있습니다. 변경 사항은 바로 적용되어 다시 시작할 필요가 없습니다.</p>
       </div>
       <div class="split__media">
         <figure class="shot shot--app">
-          <img src="../images/即時翻譯視窗預覽_ko.png" width="1513" height="912" alt="OverTranslate 실시간 번역의 표시 설정" data-i18n-attr="alt|shot.realtimeapp" data-loc-img="即時翻譯視窗預覽" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/即時翻譯功能預覽_ko.png" width="1563" height="1148" alt="실시간 번역 실행 중 모드와 표시 모양 패널을 연 화면" data-i18n-attr="alt|shot.realtimeapp" data-loc-img="即時翻譯功能預覽" loading="lazy" decoding="async" data-zoom />
+          <figcaption class="src" data-i18n-html="realtime.cap.look">게임 화면 출처: <a href="https://pokemon.fandom.com/wiki/File:Thunderbolt_FRLG.png" target="_blank" rel="noopener">《포켓몬스터 파이어레드·리프그린》</a></figcaption>
         </figure>
       </div>
     </div>
@@ -427,7 +487,7 @@
   <div class="wrap">
     <div class="split reveal">
       <div class="split__text">
-        <p class="kicker" data-i18n="features.lookup.title">빠른 조회</p>
+        <p class="kicker" data-i18n="features.lookup.title">팝업 번역</p>
         <h2 class="h2" data-i18n="more.lookup.title">텍스트를 선택하고 키 하나로 번역</h2>
         <ul class="ticks">
           <li><strong data-i18n="more.lookup.tick1.title">선택한 텍스트를 자동으로 불러오기</strong><span data-i18n="more.lookup.tick1.body">텍스트를 선택하고 단축키를 누르면 자동으로 불러와 번역문을 보여 줍니다. 복사해서 붙여 넣을 필요가 없습니다.</span></li>
@@ -438,7 +498,7 @@
       </div>
       <div class="split__media">
         <figure class="shot shot--plain">
-          <img src="../images/選詞翻譯.png" width="1632" height="884" alt="작은 빠른 조회 창" data-i18n-attr="alt|shot.lookup" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/選詞翻譯.png" width="1632" height="884" alt="작은 팝업 번역 창" data-i18n-attr="alt|shot.lookup" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -448,11 +508,11 @@
     <div class="grid2 tools">
       <article class="tool reveal" id="quick-translate">
         <div class="tool__head">
-          <h3 class="h3" data-i18n="features.quick.title">빠른 번역</h3>
+          <h3 class="h3" data-i18n="features.quick.title">대치 번역</h3>
         </div>
         <p data-i18n="more.quick.body">텍스트를 선택하고 단축키를 누르면 번역 결과가 그대로 붙여넣어져 원문을 대체합니다. 창은 열리지 않으며 글자를 입력할 수 있는 칸에서 동작합니다.</p>
         <figure class="shot shot--plain">
-          <img src="../images/快速翻譯.png" width="1672" height="941" alt="선택한 글자를 대체하는 빠른 번역" data-i18n-attr="alt|shot.quick" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/快速翻譯.png" width="1672" height="941" alt="선택한 글자를 대체하는 대치 번역" data-i18n-attr="alt|shot.quick" loading="lazy" decoding="async" data-zoom />
         </figure>
       </article>
       <article class="tool reveal" id="text-translate">
@@ -474,41 +534,84 @@
     <header class="sectionhead reveal">
       <p class="kicker" data-i18n="engines.kicker">번역 서비스</p>
       <h2 class="h2" data-i18n="engines.title">여러 번역 서비스 기본 내장</h2>
-      <p class="sectionlede" data-i18n="engines.lede">내장된 번역 서비스는 설치 후 바로 쓸 수 있습니다. 계정을 만들 필요도, API 키를 신청할 필요도 없습니다.</p>
+      <p class="sectionlede" data-i18n="engines.lede">내장 번역 서비스는 설치하면 바로 쓸 수 있으며 가입이나 API 키가 필요 없습니다. 필요에 따라 DeepL이나 AI 번역으로 바꿔 쓸 수도 있습니다.</p>
     </header>
 
-    <ul class="engines reveal">
+    <h3 class="enginegroup reveal" data-i18n="engines.group.general">일반 서비스</h3>
+    <ul class="engines engines--general reveal">
       <li class="engine">
-        <h3>Microsoft <span data-i18n="engines.ms.suffix">번역</span></h3>
-        <p data-i18n="engines.ms.body">안정적이고 응답이 빠름</p>
+        <h3 data-i18n="engines.google.name">Google 번역 (표준)</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.googlebeta.name">Google 번역 (Beta)</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.bing.name">Bing 번역</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.ms.name">Microsoft 번역</h3>
         <span class="pill pill--default" data-i18n="engines.badge.default">기본</span>
       </li>
       <li class="engine">
-        <h3>Bing <span data-i18n="engines.bing.suffix">번역</span></h3>
-        <p data-i18n="engines.bing.body">번역 품질이 좋음</p>
-        <span class="pill" data-i18n="engines.badge.free">설정 불필요</span>
+        <h3 data-i18n="engines.youdao.name">Youdao 번역</h3>
       </li>
       <li class="engine">
-        <h3>Google <span data-i18n="engines.google.suffix">번역</span></h3>
-        <p data-i18n="engines.google.body">균형이 좋아 일상적으로 쓰기 좋음</p>
-        <span class="pill" data-i18n="engines.badge.free">설정 불필요</span>
+        <h3 data-i18n="engines.tencent.name">Tencent 번역</h3>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.yandex.name">Yandex 번역</h3>
       </li>
     </ul>
 
-    <div class="split split--tight">
-      <div class="split__text reveal">
-        <h3 class="h3" data-i18n="engines.fallback.title">번역 오류</h3>
-        <p data-i18n="engines.fallback.body">선택한 엔진만 사용합니다. 요청이 실패하면 자동 재시도나 다른 서비스로 전환하지 않고 오류를 표시합니다. 성공한 응답에 혼합 언어의 미번역 부분이 있으면 보완합니다.</p>
+    <h3 class="enginegroup reveal" data-i18n="engines.group.custom">맞춤 설정 가능한 서비스</h3>
+    <ul class="engines engines--custom reveal">
+      <li class="engine">
+        <h3 data-i18n="engines.deepl.name">DeepL 번역</h3>
+        <span class="pill" data-i18n="engines.deepl.pill">API 키 필요</span>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.localai.name">AI 번역 (로컬)</h3>
+        <span class="pill" data-i18n="engines.localai.pill">외장 그래픽 카드 필요</span>
+      </li>
+      <li class="engine">
+        <h3 data-i18n="engines.openai.name">OpenAI</h3>
+        <span class="pill" data-i18n="engines.openai.pill">OpenAI 호환 API</span>
+      </li>
+    </ul>
+
+    <div class="enginenotes reveal">
+      <div class="enginenote enginenote--card">
+        <div class="enginenote__head">
+          <h3 class="h3" data-i18n="engines.localai.title">AI 번역 (로컬)</h3>
+          <span class="pill pill--default" data-i18n="engines.localai.badge">내장 모델</span>
+        </div>
+        <p data-i18n-html="engines.localai.body">OverTranslate에 내장된 번역 기능으로, 처음 사용할 때 모델만 다운로드하면 됩니다.<br>다른 도구를 설치하거나 API 키를 발급받을 필요가 없으며, 번역 과정에서 네트워크를 거치지 않습니다.<br>앞서 번역한 내용을 참고하므로 이어지는 자막과 대화에서 인물 이름과 용어, 말투가 더 일관됩니다.</p>
+        <div class="enginenote__foot">
+          <ul class="chips">
+            <li data-i18n="engines.localai.chip1">외장 GPU에서 실행</li>
+            <li data-i18n="engines.localai.chip2">오프라인 번역</li>
+            <li data-i18n="engines.localai.chip3">문맥 참고</li>
+            <li data-i18n="engines.localai.chip4">용어집</li>
+          </ul>
+        </div>
       </div>
-      <div class="split__text reveal">
-        <h3 class="h3" data-i18n="engines.advanced.title">외부 번역 서비스와 AI 모델</h3>
-        <p data-i18n="engines.advanced.body">내장 서비스 외에 다른 번역 서비스를 직접 추가하거나 로컬 AI 모델로 번역할 수 있습니다. 둘 다 설정하지 않아도 일반적인 사용에는 지장이 없습니다.</p>
-        <p>
+      <div class="enginenote enginenote--card">
+        <div class="enginenote__head">
+          <h3 class="h3" data-i18n="engines.openai.title">OpenAI</h3>
+          <span class="pill pill--default" data-i18n="engines.openai.badge">모델·프롬프트 직접 설정</span>
+        </div>
+        <p data-i18n-html="engines.openai.body">OpenAI 호환 API에 연결해 Ollama, LM Studio 같은 로컬 도구나 OpenRouter 같은 클라우드 서비스를 사용할 수 있습니다.<br>모델과 프롬프트를 직접 설정할 수 있으며, 마찬가지로 앞서 번역한 내용을 참고합니다.</p>
+        <div class="enginenote__foot">
           <a class="textlink" href="https://github.com/Hon-Lu/OverTranslate/blob/main/docs/guides/OLLAMA_GUIDE.ko.md" data-loc-href="ollama" target="_blank" rel="noopener">
             <span data-i18n="engines.advanced.link">로컬 AI 모델 설치 안내</span>
             <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 18 18 6M9 6h9v9"/></svg>
           </a>
-        </p>
+          <ul class="chips">
+            <li data-i18n="engines.openai.chip1">로컬 또는 클라우드</li>
+            <li data-i18n="engines.openai.chip2">모델·프롬프트 직접 설정</li>
+            <li data-i18n="engines.openai.chip3">용어집</li>
+          </ul>
+        </div>
       </div>
     </div>
   </div>
@@ -550,11 +653,9 @@
         <p class="kicker" data-i18n="settings.kicker">설정</p>
         <h2 class="h2" data-i18n="settings.title">쓰는 방식에 맞게 조정</h2>
         <ul class="ticks">
-          <li><strong data-i18n="settings.1.title">인터페이스 언어</strong><span data-i18n="settings.1.body">번체 중국어, 간체 중국어, 영어, 일본어, 한국어를 지원하며 바꾸면 바로 적용됩니다. 처음 실행할 때는 Windows 표시 언어를 자동으로 따릅니다.</span></li>
-          <li><strong data-i18n="settings.2.title">단축키</strong><span data-i18n="settings.2.body">조합키, 단일 키, 마우스 버튼, 게임패드 버튼을 지원하며 쓰는 방식에 맞게 지정할 수 있습니다.</span></li>
-          <li><strong data-i18n="settings.3.title">테마</strong><span data-i18n="settings.3.body">밝은 테마와 어두운 테마 두 가지를 제공합니다.</span></li>
-          <li><strong data-i18n="settings.4.title">자동 번역</strong><span data-i18n="settings.4.body">캡처 영역을 지정하는 즉시 번역하므로 버튼을 따로 누를 필요가 없습니다.</span></li>
-          <li><strong data-i18n="settings.5.title">시작 프로그램과 캡처 저장</strong><span data-i18n="settings.5.body">Windows 시작 시 자동으로 실행하고, 캡처를 지정한 위치에 자동으로 저장할 수 있습니다.</span></li>
+          <li><strong data-i18n="settings.1.title">인터페이스 언어</strong><span data-i18n="settings.1.body">바꾸면 바로 적용됩니다. 처음 실행할 때는 Windows 표시 언어를 자동으로 따릅니다.</span></li>
+          <li><strong data-i18n="settings.2.title">단축키</strong><span data-i18n="settings.2.body">조합키, 단일 키, 두 번 누르기(Ctrl + C + C 등), 마우스 버튼, 게임패드 버튼을 지원하며 쓰는 방식에 맞게 지정할 수 있습니다.</span></li>
+          <li><strong data-i18n="settings.models.title">인식 모델</strong><span data-i18n="settings.models.body">따로 다운로드하는 인식 언어와 만화 세로쓰기 모델을 여기에서 다운로드하거나 삭제할 수 있습니다.</span></li>
         </ul>
         <p>
           <a class="textlink" href="https://github.com/Hon-Lu/OverTranslate/blob/main/README.ko.md" data-loc-href="readme" target="_blank" rel="noopener">
@@ -565,7 +666,7 @@
       </div>
       <div class="split__media reveal">
         <figure class="shot shot--app">
-          <img src="../images/設定頁_ko.png" width="1582" height="882" alt="OverTranslate 설정 페이지" data-i18n-attr="alt|shot.settings" data-loc-img="設定頁" loading="lazy" decoding="async" data-zoom />
+          <img src="../images/設定頁_ko.png" width="1600" height="950" alt="OverTranslate 설정 페이지" data-i18n-attr="alt|shot.settings" data-loc-img="設定頁" loading="lazy" decoding="async" data-zoom />
         </figure>
       </div>
     </div>
@@ -626,7 +727,7 @@
       <ul class="ticks ticks--compact">
         <li><strong data-i18n="download.req.1.title">운영체제</strong><span data-i18n="download.req.1.body">Windows 10 / 11. 실시간 번역의 전체 화면 가져오기는 Windows 11 24H2 이상, 창 지정은 Windows 10 1903 이상이 필요합니다.</span></li>
         <li><strong data-i18n="download.req.2.title">실행 환경</strong><span data-i18n="download.req.2.body">필요한 구성 요소가 설치 파일에 모두 들어 있어 따로 설치할 것이 없습니다.</span></li>
-        <li><strong data-i18n="download.req.3.title">고급 옵션</strong><span data-i18n="download.req.3.body">DeepL이나 직접 구축한 AI 모델을 쓰려면 키나 서비스 주소를 준비해야 하며, 내장된 번역 서비스는 설정이 필요 없습니다.</span></li>
+        <li><strong data-i18n="download.req.3.title">고급 옵션</strong><span data-i18n="download.req.3.body">DeepL이나 OpenAI를 쓰려면 키나 서비스 주소를 준비해야 하고, AI 번역 (로컬)은 외장 그래픽 카드가 필요합니다. 내장된 번역 서비스는 설정이 필요 없습니다.</span></li>
       </ul>
     </div>
   </div>
@@ -684,6 +785,6 @@
   </button>
 </div>
 
-<script src="../site/app.js?v=03618d89f2" defer></script>
+<script src="../site/app.js?v=09a0128798" defer></script>
 </body>
 </html>

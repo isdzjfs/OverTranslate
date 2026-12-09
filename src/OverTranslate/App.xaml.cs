@@ -18,6 +18,7 @@ public partial class App
     private const string ActivateEventName = "OverTranslate_Activate_9F3C7B2E";
 
     private EventWaitHandle? _activateEvent;
+    private MemoryUsageLog? _memoryUsageLog;
     private CancellationTokenSource? _googleConnectionKeepAlive;
 
     [STAThread]
@@ -60,6 +61,12 @@ public partial class App
             Log.Error(ex.Exception, "Unobserved Task exception");
             ex.SetObserved();
         };
+        // Started by the app itself after moving the models: the old process must be gone before
+        // the single-instance check, or this one would only wake it and exit.
+        var restartedFrom = Services.Assets.AssetsRelocation.RestartedFrom(e.Args);
+        if (restartedFrom is { } previous)
+            Services.Assets.AssetsRelocation.WaitForExit(previous);
+
         _activateEvent = new EventWaitHandle(
             false, EventResetMode.AutoReset, ActivateEventName, out bool createdNew);
 
@@ -84,7 +91,16 @@ public partial class App
         // happened to reach it first.
         AppIdentityService.Initialize();
 
+        // Past the single-instance check, so a launch that only wakes the running copy writes nothing.
+        _memoryUsageLog = new MemoryUsageLog(MemoryUsageLog.DefaultInterval);
+
         ThemeService.Apply(SettingsService.Instance.Current.Theme);
+
+        // Windows waits its mouse-hover time, 400ms, before a ToolTip comes up — long enough that
+        // people decide there is nothing there and move on. Half of it is still long enough not to
+        // flash one up as the pointer crosses a control on its way somewhere else.
+        System.Windows.Controls.ToolTipService.InitialShowDelayProperty.OverrideMetadata(
+            typeof(DependencyObject), new FrameworkPropertyMetadata(200));
 
         // Before any window is built, so nothing is ever constructed against the wrong dictionary.
         LocalizationService.Apply(LocalizationService.Current);
@@ -97,9 +113,16 @@ public partial class App
         base.OnStartup(e);
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+        // The old location after a move: emptied before anything could load a model or the
+        // DirectML runtime from it, and past the single-instance check for the same reason as below.
+        Services.Assets.AssetsRelocation.CleanUpPending();
+
         // Past the single-instance check for the reason given below, and before any window: the
         // card and the hints read the switch this puts in step.
         MangaModelOptions.Attach();
+
+        // Before the tray icon exists, so its first notification already carries the name.
+        NotificationIdentityService.Register();
 
         var mainWindow = new MainWindow();
         MainWindow = mainWindow;
@@ -109,6 +132,10 @@ public partial class App
         var keepAliveToken = _googleConnectionKeepAlive.Token;
         _ = Task.Run(() => AppServices.Translation.KeepGoogleConnectionWarmAsync(keepAliveToken));
 
+        // Back where the move was asked for: the app otherwise starts in the tray.
+        if (restartedFrom is not null)
+            ShellWindow.ShowOrActivate(ShellPage.Settings).ShowAssetsMoved();
+
         UpdateNotifier.StartPolling();
         _ = PromptForUpdateAsync();
 
@@ -116,21 +143,22 @@ public partial class App
         // single-instance check, rather than when the store is built: a second launch must not clear
         // the folder the running instance is downloading into.
         _ = Task.Run(AppServices.MangaModels.DiscardIncomplete);
+        _ = Task.Run(OverTranslate.Services.Ocr.OcrLanguagePacks.DiscardIncomplete);
     }
 
     /// <summary>
     /// The one update check allowed to put a window on the screen.
     /// </summary>
     /// <remarks>
-    /// Every later check — see <see cref="UpdateNotifier.StartPolling"/> — only lights up the nav
-    /// rail. This used to be the only check there was, which meant the dialog was the sole way an
+    /// Every later check — see <see cref="UpdateNotifier.StartPolling"/> — only lights up the title
+    /// bar's update button. This used to be the only check there was, which meant the dialog was the sole way an
     /// update could ever be announced, which in turn meant it had to reappear on every single launch
     /// until the user gave in. It no longer has to carry that alone: 跳過此版本 turns it off for a
-    /// release without taking the rail's entry with it.
+    /// release without taking the title bar's entry with it.
     /// </remarks>
     private static async Task PromptForUpdateAsync()
     {
-        var info = await UpdateNotifier.CheckAsync();
+        var info = (await UpdateNotifier.CheckAsync()).Update;
         if (info is null || UpdateNotifier.IsSkipped(info)) return;
         Current.Dispatcher.Invoke(() => UpdateWindow.ShowOrActivate(info));
     }
@@ -145,7 +173,8 @@ public partial class App
                 Dispatcher.Invoke(ShowOrActivateShell);
             }
         }
-        catch { /* event disposed on exit — normal shutdown */ }
+        catch (ObjectDisposedException) { /* event disposed on exit — normal shutdown */ }
+        catch (Exception ex) { Log.Error(ex, "Showing the main window on request failed"); }
     }
 
     internal static void ShowOrActivateShell() => ShellWindow.ShowOrActivate();
@@ -154,6 +183,7 @@ public partial class App
     {
         _googleConnectionKeepAlive?.Cancel();
         _googleConnectionKeepAlive?.Dispose();
+        _memoryUsageLog?.Dispose();
         _activateEvent?.Dispose();
         base.OnExit(e);
     }

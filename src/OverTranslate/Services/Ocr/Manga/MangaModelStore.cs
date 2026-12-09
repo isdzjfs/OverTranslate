@@ -134,9 +134,25 @@ internal sealed class MangaModelStore
 
     internal MangaModelManifest? Manifest { get; }
 
-    internal string Root { get; }
+    internal string Root { get; private set; }
 
-    internal string? RuntimeRoot { get; }
+    internal string? RuntimeRoot { get; private set; }
+
+    /// <summary>
+    /// Points the store at another assets location, when the location is changed with nothing in
+    /// it to move (<see cref="Assets.AssetsRelocation"/>). Refused while downloading.
+    /// </summary>
+    internal void Relocate(string root, string? runtimeRoot)
+    {
+        lock (_sync)
+        {
+            if (_download is not null) throw new InvalidOperationException("downloading");
+            Root = root;
+            if (RuntimeRoot is not null) RuntimeRoot = runtimeRoot ?? throw new ArgumentNullException(nameof(runtimeRoot));
+        }
+
+        RaiseChanged();
+    }
 
     internal string? Folder => Manifest is null ? null : Path.Combine(Root, "v" + Manifest.Version);
 
@@ -182,7 +198,7 @@ internal sealed class MangaModelStore
     /// The speed under which a source is left for the next one, averaged over <see cref="SlowWindow"/>.
     /// </summary>
     /// <remarks>
-    /// 256 KB/s: the whole 301 MB in about 20 minutes. GitHub's release downloads were measured at
+    /// 256 KB/s: the whole 341 MB in about 23 minutes. GitHub's release downloads were measured at
     /// about 40 KB/s for weeks — two hours — which is six times under it; Hugging Face ran at 3.5 to
     /// 41 MB/s from the same machine, fourteen times over it even at its slowest, so a passing dip
     /// does not trip it.
@@ -213,6 +229,59 @@ internal sealed class MangaModelStore
         }
     }
 
+    /// <summary>
+    /// Whether another version's models are here in full while this build's are not: someone who
+    /// had them before this build changed them, and is told they have been updated rather than that
+    /// they are not installed. Never while this build's are ready or downloading.
+    /// </summary>
+    /// <remarks>
+    /// A folder counts only as <c>v{version}</c> with its marker naming that version and every file
+    /// the marker lists at the size it gives — the same test as <see cref="IsComplete(string, MangaModelManifest)"/>,
+    /// read from the marker, since this build's manifest does not know the other version's files.
+    /// Nothing of it is used: the detector may well be the same file, but each version downloads
+    /// its own (see the remarks on keeping nothing).
+    /// </remarks>
+    internal bool HasOtherVersion
+    {
+        get
+        {
+            if (Manifest is null || State != MangaModelState.NotDownloaded || !Directory.Exists(Root)) return false;
+            try
+            {
+                return Directory.EnumerateDirectories(Root).Any(folder =>
+                    !string.Equals(Path.GetFullPath(folder), Path.GetFullPath(Folder!), StringComparison.OrdinalIgnoreCase) &&
+                    IsCompleteOtherVersion(folder));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
+
+    private static bool IsCompleteOtherVersion(string folder)
+    {
+        try
+        {
+            var marker = Path.Combine(folder, ReadyMarker);
+            if (!File.Exists(marker)) return false;
+            using var json = JsonDocument.Parse(File.ReadAllText(marker));
+            var version = json.RootElement.GetProperty("version").GetString();
+            if (string.IsNullOrEmpty(version) || !string.Equals(Path.GetFileName(folder), "v" + version, StringComparison.OrdinalIgnoreCase))
+                return false;
+            var files = json.RootElement.GetProperty("files");
+            return files.GetArrayLength() > 0 && files.EnumerateArray().All(file =>
+                file.GetProperty("name").GetString() is { Length: > 0 } name &&
+                Path.GetFileName(name) == name &&
+                new FileInfo(Path.Combine(folder, name)) is { Exists: true } info &&
+                info.Length == file.GetProperty("size").GetInt64());
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or KeyNotFoundException or InvalidOperationException or FormatException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     internal string PathOf(string role) =>
         Path.Combine(Folder ?? throw new InvalidOperationException("no manga model manifest"),
             Manifest!.File(role).Name);
@@ -222,7 +291,7 @@ internal sealed class MangaModelStore
         (Manifest!.DirectMl is not { } runtime || IsComplete(RuntimeFolder!, runtime));
 
     // The marker is written after every hash was checked; the sizes are asked again because a file
-    // can be deleted or truncated by hand afterwards, and hashing 315MB on every question is not free.
+    // can be deleted or truncated by hand afterwards, and hashing 355MB on every question is not free.
     private static bool IsComplete(string folder, MangaModelManifest manifest)
     {
         try
@@ -317,7 +386,7 @@ internal sealed class MangaModelStore
 
                 await WriteReadyMarkerAsync(folder, manifest).ConfigureAwait(false);
                 RemoveOtherVersions();
-                Log.Info("Manga models v{Version} downloaded to {Folder}", manifest.Version, folder);
+                Log.Info("Manga models v{Version:l} downloaded to {Folder}", manifest.Version, folder);
             }
         }
         catch (Exception ex)

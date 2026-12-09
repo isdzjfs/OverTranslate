@@ -13,7 +13,7 @@ namespace OverTranslate.Translation.Bing;
 /// renumbered — Bing now translates with a language model, and a model that reads eight lines as
 /// one passage answers with five. Most of the time the count happens to match, which is worse than
 /// failing: the texts would be misplaced without anything noticing. So each text is its own request,
-/// sent side by side.</para>
+/// sent side by side, and this is the engine the application's fallback exists for.</para>
 ///
 /// <para>The same model means the same text can come back worded differently on another request —
 /// two of six test sentences did over five tries. Nothing here can change that.</para>

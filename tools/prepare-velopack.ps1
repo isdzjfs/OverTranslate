@@ -81,7 +81,9 @@ if (-not (Test-Path -LiteralPath (Join-Path $forkVendor 'update.exe'))) {
     throw 'The official Velopack vendor files were not copied.'
 }
 
-& dotnet build (Join-Path $forkRoot 'src\vpk\Velopack.Vpk') -c Release -f net10.0
+# Disable NuGetAudit when building the pinned 1.2.0 fork (matches .github/workflows/release.yml #283:
+# SixLabors.ImageSharp 2.1.13 audit warning is treated as an error by the fork project).
+& dotnet build (Join-Path $forkRoot 'src\vpk\Velopack.Vpk') -c Release -f net10.0 -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $vpkPath)) {
     throw 'Could not build the Velopack fork.'
 }

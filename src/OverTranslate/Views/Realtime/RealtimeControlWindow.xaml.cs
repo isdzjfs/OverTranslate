@@ -5,6 +5,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using NLog;
 using OverTranslate.Services;
 using OverTranslate.Services.Realtime;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
@@ -42,10 +43,19 @@ public enum RealtimeMessageKind
 /// </remarks>
 public partial class RealtimeControlWindow : Window
 {
+    private static readonly Logger Log = LogManager.GetCurrentClassLogger();
     private static readonly TimeSpan MessageDuration = TimeSpan.FromSeconds(2.6);
 
-    private readonly System.Drawing.Rectangle _screenBounds;
+    // The session's screen, as it is now: replaced when the display changes shape under a running
+    // session — see UpdateScreenBounds.
+    private System.Drawing.Rectangle _screenBounds;
     private readonly DispatcherTimer _messageTimer;
+
+    // A display mode change arrives as a run of WM_DPICHANGED, and every fix-up waits on WPF's render
+    // thread while that thread is rebuilding its device — 0.3 to 1.4s each, measured. One fix-up
+    // after the run has settled is all of them that ever mattered.
+    private static readonly TimeSpan ScaleFixupSettle = TimeSpan.FromMilliseconds(250);
+    private readonly DispatcherTimer _scaleFixupSettle;
 
     /// <summary>
     /// The marquee the framing button shows while framing is off, and the pointer it shows while it
@@ -84,8 +94,37 @@ public partial class RealtimeControlWindow : Window
     // like a session with nothing to translate — no words, no scrims, a still screen — so the one
     // thing that separates them has to stay on screen for as long as the state lasts.
     private static string PausedStatus => LocalizationService.Get("S.Realtime.Paused");
+    // Lasts exactly as long as the load it is about; a message borrowing the slot meanwhile hands it
+    // back to this. 已暫停 wins over it — see SetLoadingModels.
+    private static string LoadingModelsStatus => LocalizationService.Get("S.Realtime.LoadingModels");
     private bool _hasLanguages;
+    // The codes behind the two names, for the lists to mark and for a pick to be told apart from
+    // the language already in use.
+    private string _sourceCode = "";
+    private string _targetCode = "";
+    // The service the session translates with, as it last said through SetProvider.
+    private Models.TranslationProvider _provider;
+
+    // The translation panel — service, source and target — while it is open.
+    private RealtimeTranslationPanel? _panel;
+    // Whether a press on the capsule just closed the panel, so the click that press ends in does not
+    // open it again: pressing the button of an open panel closes it, as a menu button does.
+    private bool _panelClosedByPress;
+    // 顯示外觀, while it is open (#355).
+    private RealtimeAppearancePanel? _appearance;
+    // 模式, while it is open (翻譯中調整模式). Never open together with 顯示外觀 or the translation panel.
+    private RealtimeProfilePanel? _profiles;
+    // 翻譯區域預設, while it is open over the framing bar. One panel at a time with 模式.
+    private RealtimeFramingPanel? _framings;
+    // The block 模式 showed last, so it opens on it again — from framing into translating too. This
+    // bar lasts for one sitting, and so does this.
+    private int _profileBlock;
     private bool _isPaused;
+    // 隱藏譯文, as the session last reported it through SetTranslationHidden.
+    private bool _translationHidden;
+    private bool _isLoadingModels;
+    // What the session last said through SetBusy; the dot also pulses while the models load.
+    private bool _busy;
 
     // Whether the edit layer is still taking the mouse. Owned here rather than by the layer: the
     // button that changes it lives on this bar, and the bar has to say so in its own hint text.
@@ -96,6 +135,12 @@ public partial class RealtimeControlWindow : Window
     // is showing with no timer running, and the timer check would have quietly restored the bar
     // underneath it.
     private bool _messageShowing;
+
+    // A failure the session is still retrying, and whether it is what the bar shows right now. Kept
+    // apart from the transient messages so one of those passing over it puts it back when it times
+    // out, and so clearing it never takes down a message that is not it.
+    private readonly RealtimeFailureNotice _failure = new();
+    private bool _failureShowing;
 
     // The scale WPF renders this window at, which is the DPI of whatever monitor it currently sits
     // on — not necessarily the one the session runs on. Everything that converts between the window's
@@ -127,11 +172,56 @@ public partial class RealtimeControlWindow : Window
 
         _screenBounds = screenBounds;
         ApplyPauseButton();
+        ApplyHideButton();
         ApplyCrosshairButton();
+        ApplyDockButton();
         RestoreText();
+        InitializeLabels();
 
         _messageTimer = new DispatcherTimer { Interval = MessageDuration };
         _messageTimer.Tick += (_, _) => { _messageTimer.Stop(); RestoreText(); };
+
+        _scaleFixupSettle = new DispatcherTimer { Interval = ScaleFixupSettle };
+        _scaleFixupSettle.Tick += (_, _) => { _scaleFixupSettle.Stop(); QueueScaleFixup(); };
+        Closed += (_, _) => StopWatchingPackDownload();
+        Closed += (_, _) =>
+        {
+            _scaleFixupSettle.Stop();
+            CloseDock();
+            ClosePanel("bar closed");
+            CloseAppearance();
+            CloseProfiles();
+            CloseFramings();
+        };
+
+        // A panel left open over a capsule that has gone away — a capture standing the session down —
+        // would be a panel for a bar that is not there. The same for 顯示外觀 and 翻譯區域預設.
+        IsVisibleChanged += (_, _) =>
+        {
+            // The handle goes and comes back with the bar: a capture standing the session down hides
+            // the bar, and the handle of a bar that is not there would open nothing.
+            SyncHandleVisibility();
+            if (IsVisible) return;
+            ClosePanel("bar hidden");
+            CloseAppearance();
+            CloseProfiles();
+            CloseFramings();
+        };
+
+        // 顯示外觀 is set against the capsule, so it goes wherever the capsule goes: pushed along by
+        // its own width changing, or held back into the screen. A drag closes it instead — see
+        // Chrome_MouseLeftButtonDown.
+        LocationChanged += (_, _) => FollowCapsule();
+        SizeChanged += (_, _) => FollowCapsule();
+
+        // The capsule never activates, so pressing it does not take activation from an open panel and
+        // the panel would never hear about the press. It is told here instead: any press on the
+        // capsule is a press outside the panel.
+        PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            _panelClosedByPress = _panel is not null;
+            ClosePanel("press on the bar");
+        };
 
         Loaded += (_, _) =>
         {
@@ -156,6 +246,12 @@ public partial class RealtimeControlWindow : Window
     public event EventHandler? PauseToggleRequested;
 
     /// <summary>
+    /// Raised when 隱藏譯文 is pressed. The session decides and reports the state back through
+    /// <see cref="SetTranslationHidden"/>: the shortcut reaches the same switch without this bar.
+    /// </summary>
+    public event EventHandler? HideToggleRequested;
+
+    /// <summary>
     /// Raised when the user asks for 截圖翻譯 from the running capsule. The session is not this
     /// window's to stand down, so the request goes out like every other one here.
     /// </summary>
@@ -173,6 +269,48 @@ public partial class RealtimeControlWindow : Window
     /// to reach whichever layers are up, none of which this window owns.
     /// </summary>
     public event EventHandler? CompareDisplayToggleRequested;
+
+    /// <summary>
+    /// Raised with the pair the user picked in the translation panel — the half they did not touch
+    /// unchanged. The session decides what follows and reports the pair back through
+    /// <see cref="SetLanguages"/>.
+    /// </summary>
+    public event EventHandler<(string Source, string Target)>? LanguagesChangeRequested;
+
+    /// <summary>
+    /// Raised with the translation service the user picked from the translation panel. The session
+    /// decides what follows and reports the service back through <see cref="SetProvider"/>.
+    /// </summary>
+    public event EventHandler<Models.TranslationProvider>? ProviderChangeRequested;
+
+    /// <summary>
+    /// Raised when a framing is picked from 翻譯區域預設, by its id: the session puts that arrangement
+    /// on the screen being framed. The list is this window's to open and close; what a framing means
+    /// is not.
+    /// </summary>
+    public event EventHandler<string>? FramingChosen;
+
+    /// <summary>
+    /// Raised when 儲存目前框選 is pressed in 翻譯區域預設: keep the blocks on the screen now as
+    /// this screen's or window's 即時翻譯 framing. Kept by the session, which knows what the blocks
+    /// belong to.
+    /// </summary>
+    public event EventHandler? SaveFramingRequested;
+
+    /// <summary>Raised with the id of a changed framing whose 更新 was pressed in 翻譯區域預設.</summary>
+    public event EventHandler<string>? FramingUpdateRequested;
+
+    /// <summary>Raised with the id of a changed framing whose 還原 was pressed in 翻譯區域預設.</summary>
+    public event EventHandler<string>? FramingRestoreRequested;
+
+    /// <summary>Raised when 不套用 was pressed in 翻譯區域預設.</summary>
+    public event EventHandler? FramingSkipRequested;
+
+    /// <summary>
+    /// Raised when the 顯示外觀 panel has written a change to the settings file (#355), for the
+    /// session to draw its overlays with.
+    /// </summary>
+    public event EventHandler? AppearanceChanged;
 
     protected override void OnSourceInitialized(EventArgs e)
     {
@@ -285,7 +423,28 @@ public partial class RealtimeControlWindow : Window
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        QueueScaleFixup();
+
+        // Restarted on every change, so a run of them ends in one fix-up — see ScaleFixupSettle.
+        _scaleFixupSettle.Stop();
+        _scaleFixupSettle.Start();
+    }
+
+    /// <summary>
+    /// Puts the bar back on the session's screen after that screen changed shape.
+    /// </summary>
+    /// <remarks>
+    /// A game switching to fullscreen at a lower resolution takes the monitor with it — 2560x1440 to
+    /// 1280x720, measured — and the bar, placed against the old rectangle, was left at a position
+    /// that no longer exists: off the screen, with 結束 on it. Clamped into the new rectangle it
+    /// stays where the user can reach it, and goes no further than that: the position is not reset,
+    /// so a bar the user dragged somewhere stays as close to there as the screen allows.
+    /// </remarks>
+    public void UpdateScreenBounds(System.Drawing.Rectangle screenBounds)
+    {
+        if (screenBounds == _screenBounds || screenBounds.IsEmpty) return;
+
+        _screenBounds = screenBounds;
+        if (_placed) ClampIntoScreen();
     }
 
     private void QueueScaleFixup()
@@ -334,13 +493,38 @@ public partial class RealtimeControlWindow : Window
     /// setting that fails silently when it is wrong: recognition told to read the wrong script does
     /// not raise an error, it returns plausible nonsense, and this is where that is caught at a glance.
     /// </remarks>
+    /// <summary>Names the service the session translates with: its mark on the translation button.</summary>
+    public void SetProvider(Models.TranslationProvider provider)
+    {
+        _provider = Models.LanguageData.CurrentProvider(provider);
+        // Through SetValue rather than the property setter: the test that keeps views from writing the
+        // shared translation service reads any assignment to a Provider property in a view as one.
+        ProviderMarkView.SetValue(global::OverTranslate.Controls.ProviderMark.ProviderProperty, _provider);
+        ApplySummary();
+        _panel?.ShowSelection(_provider, _sourceCode, _targetCode);
+    }
+
     public void SetLanguages(string sourceCode, string targetCode)
     {
+        _sourceCode = sourceCode;
+        _targetCode = targetCode;
         SourceLangText.Text = Models.LanguageData.GetSourceDisplayName(sourceCode);
         TargetLangText.Text = Models.LanguageData.GetTargetDisplayName(targetCode);
         _hasLanguages = SourceLangText.Text.Length > 0 && TargetLangText.Text.Length > 0;
+        ApplySummary();
+        _panel?.ShowSelection(_provider, _sourceCode, _targetCode);
 
         if (!_messageShowing) RestoreText();
+    }
+
+    // The service and the pair in a line: the button's name for a screen reader. The label card
+    // works it out as it opens — see TranslationButtonTitle.
+    private string Summary() => RealtimeTranslationButtonRule.Summary(
+        Models.LanguageData.GetProviderDisplay(_provider), SourceLangText.Text, TargetLangText.Text);
+
+    private void ApplySummary()
+    {
+        System.Windows.Automation.AutomationProperties.SetName(TranslationBtn, Summary());
     }
 
     /// <summary>
@@ -353,22 +537,74 @@ public partial class RealtimeControlWindow : Window
     /// means; the button says what pressing it would do. A pause that only greyed the dot was read
     /// as the session having died.
     /// </remarks>
+    /// <summary>
+    /// Shows 隱藏譯文 as on or off. The button held down is the whole of it: no words beside the
+    /// pair, which the held-down eye already says, and the dot keeps the accent — the session is still
+    /// reading, which is the difference from 已暫停's grey.
+    /// </summary>
+    public void SetTranslationHidden(bool hidden)
+    {
+        _translationHidden = hidden;
+        ApplyHideButton();
+    }
+
+    private void ApplyHideButton()
+    {
+        // 原文對照's held-down look: see SetCompareDisplay.
+        if (_translationHidden)
+        {
+            HideBtn.SetResourceReference(ForegroundProperty, "AppAccent");
+            HideBtn.SetResourceReference(BackgroundProperty, "ToolbarGroupBg");
+        }
+        else
+        {
+            HideBtn.ClearValue(ForegroundProperty);
+            HideBtn.ClearValue(BackgroundProperty);
+        }
+
+        var label = LocalizationService.Get(
+            _translationHidden ? "S.Realtime.ShowTranslation" : "S.Realtime.HideTranslation");
+        HideBtn.ToolTip = label;
+        System.Windows.Automation.AutomationProperties.SetName(HideBtn, label);
+    }
+
     public void SetPaused(bool paused)
     {
         _isPaused = paused;
 
         ApplyPauseButton();
         // A message from before the pause has nothing to say about the state that replaced it, and
-        // its timer would restore the old text on top of the new state a moment later.
+        // its timer would restore the old text on top of the new state a moment later. Nor does a
+        // failure: nothing is retried while paused, and a resumed session reports its own.
         _messageTimer.Stop();
+        _failure.Set(null);
         RestoreText();
         // Nothing is in flight once paused, and a pulse left running would go on saying there is.
         SetBusy(false);
     }
 
+    /// <summary>
+    /// Says 載入模型中… in the pair's place, with the dot pulsing, until called with false. Paused,
+    /// the bar says 已暫停 instead; in edit mode the running capsule is not on screen at all.
+    /// </summary>
+    public void SetLoadingModels(bool loading)
+    {
+        if (_isLoadingModels == loading) return;
+        _isLoadingModels = loading;
+
+        ApplyPulse();
+        if (!_messageShowing) RestoreText();
+    }
+
     public void SetMode(RealtimeControlMode mode)
     {
+        var dockWasShown = DockShown;
         _mode = mode;
+        ClosePanel($"mode {mode}");
+        CloseAppearance();
+        CloseProfiles();
+        CloseFramings();
+        Labels.Hide();
         EditPanel.Visibility = mode == RealtimeControlMode.Edit ? Visibility.Visible : Visibility.Collapsed;
         RunPanel.Visibility = mode == RealtimeControlMode.Running ? Visibility.Visible : Visibility.Collapsed;
 
@@ -376,6 +612,8 @@ public partial class RealtimeControlWindow : Window
         // is a paused one. Going back to edit mode from a paused session is the case this covers.
         _isPaused = false;
         ApplyPauseButton();
+        _translationHidden = false;
+        ApplyHideButton();
 
         // Every trip into edit mode starts with the crosshair, whatever the last one ended on: the
         // layer is rebuilt each time, so it opens taking the mouse, and the user pressed 編輯
@@ -384,8 +622,12 @@ public partial class RealtimeControlWindow : Window
         ApplyCrosshairButton();
 
         _messageTimer.Stop();
+        _failure.Set(null);
         RestoreText();
         SetBusy(false);
+
+        // Framing floats; a docked capsule goes back to its edge — see ApplyModeToDock.
+        ApplyModeToDock(dockWasShown);
 
         // The capsule is far narrower than the bar, so the window's size changes under a position
         // that was valid for the other mode.
@@ -431,15 +673,25 @@ public partial class RealtimeControlWindow : Window
     }
 
     // Spaced either side of the slash: at 12px the bare 1/1 reads as one glyph cluster rather than
-    // as a count out of a limit, which is the one thing this line is here to say.
-    public void SetBlockCount(int count, int max) => BlockCountText.Text = $"· {count} / {max}";
+    // as a count out of a limit, which is the one thing this line is here to say. Named, too: the
+    // limit is no longer one the user set on the page, so a bare 1 / 3 could as well be a step or a
+    // page number.
+    public void SetBlockCount(int count, int max) =>
+        BlockCountText.Text = "· " + LocalizationService.Format("S.Realtime.BlockCountProgress", count, max);
 
     /// <summary>Pulses the status dot while a recognition or translation pass is in flight.</summary>
     public void SetBusy(bool busy)
     {
+        _busy = busy;
+        ApplyPulse();
+    }
+
+    private void ApplyPulse()
+    {
         // A pass cancelled by 暫停 can report itself busy on its way out; the dot is saying
         // something else now.
-        if (busy && !_isPaused)
+        var pulsing = (_busy || _isLoadingModels) && !_isPaused;
+        if (pulsing)
         {
             StatusDot.BeginAnimation(OpacityProperty, new DoubleAnimation
             {
@@ -478,10 +730,9 @@ public partial class RealtimeControlWindow : Window
         }
         else
         {
-            // A message is a sentence, not a pair, so it takes the whole slot back for its duration.
-            LangPairPanel.Visibility = Visibility.Collapsed;
-            RunStatusText.Visibility = Visibility.Visible;
-            RunStatusText.Text = message;
+            // A message is a sentence, not a pair, so it takes the pair's place in the button for its
+            // duration; the dot and the service's mark stay where they are.
+            ApplyRunBody(message);
 
             // Same frame as the text it belongs to. The dot is the one thing on this bar visible at
             // a glance from across a full-screen window, so a failure is worth spending its colour
@@ -490,29 +741,588 @@ public partial class RealtimeControlWindow : Window
         }
 
         _messageShowing = true;
+        _failureShowing = false;
         _messageTimer.Stop();
         if (!sticky) _messageTimer.Start();
     }
 
-    /// <summary>Re-asserts the bar above a window created after it — the edit layer, on re-entry.</summary>
+    /// <summary>
+    /// Shows a failure the session is still retrying until it is cleared with null, rather than for
+    /// the couple of seconds a message lasts: the retry can be sixteen seconds away, and a bar that
+    /// had gone back to the language pair in the meantime read as the trouble being over.
+    /// </summary>
+    /// <remarks>Only while running and not paused; both of those leaving clear it.</remarks>
+    public void SetFailure(string? message)
+    {
+        if (!_failure.Set(message)) return;
+        if (_mode != RealtimeControlMode.Running || _isPaused) return;
+
+        if (message is not null) ShowFailure();
+        // A transient message showing puts the bar back itself when it times out.
+        else if (_failureShowing || !_messageShowing) RestoreText();
+    }
+
+    private void ShowFailure()
+    {
+        ShowMessage(_failure.Message!, RealtimeMessageKind.Failure, sticky: true);
+        _failureShowing = true;
+    }
+
+    /// <summary>
+    /// Re-asserts the bar above a window created after it — the edit layer, on re-entry, or overlays
+    /// rebuilt mid-session — and 顯示外觀 with it, which would otherwise sit under them until the
+    /// session's next re-assert.
+    /// </summary>
     public void BringToFront()
     {
         Topmost = false;
         Topmost = true;
+        if (_handle is { IsVisible: true } handle) AlwaysOnTop.Reassert(handle);
+        if (_appearance is { } panel) AlwaysOnTop.Reassert(panel);
+        if (_panel is { } translation) AlwaysOnTop.Reassert(translation);
     }
 
     private void RestoreText()
     {
+        // The bar's own text, unless a failure is still being retried: then that is its own text.
+        if (_failure.Message is not null && _mode == RealtimeControlMode.Running && !_isPaused)
+        {
+            ShowFailure();
+            return;
+        }
+
         _messageShowing = false;
+        _failureShowing = false;
         EditHintText.Text = _crosshairEnabled ? EditHint : CrosshairOffHint;
 
-        RunStatusText.Text = _isPaused ? PausedStatus : RunStatus;
-
-        var showPair = _hasLanguages && !_isPaused;
-        LangPairPanel.Visibility = showPair ? Visibility.Visible : Visibility.Collapsed;
-        RunStatusText.Visibility = showPair ? Visibility.Collapsed : Visibility.Visible;
-
+        ApplyRunBody(null);
         SetDotState(failed: false);
+    }
+
+    /// <summary>
+    /// Puts what the session has to say after the button's dot and mark — see
+    /// <see cref="RealtimeTranslationButtonRule.For"/> — and 已暫停 beside the button while paused.
+    /// </summary>
+    private void ApplyRunBody(string? message)
+    {
+        var body = RealtimeTranslationButtonRule.For(_isPaused, _isLoadingModels, message is not null, _hasLanguages);
+
+        RunStatusText.Text = body switch
+        {
+            RealtimeButtonBody.Message => message,
+            RealtimeButtonBody.LoadingModels => LoadingModelsStatus,
+            _ => RunStatus,
+        };
+        // 載入模型中… is a state, not news, and steps back like the source language does.
+        RunStatusText.SetResourceReference(
+            System.Windows.Controls.TextBlock.ForegroundProperty,
+            body == RealtimeButtonBody.LoadingModels ? "AppTextSecondary" : "AppTextPrimary");
+
+        PairText.Visibility = body == RealtimeButtonBody.Pair ? Visibility.Visible : Visibility.Collapsed;
+        RunStatusText.Visibility = body == RealtimeButtonBody.Pair ? Visibility.Collapsed : Visibility.Visible;
+        PausedText.Visibility = _isPaused ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>
+    /// The translation button's label card: the whole message when the button cut it, otherwise the
+    /// service and the pair — see <see cref="RealtimeTranslationButtonRule.Title"/>.
+    /// </summary>
+    private string TranslationButtonTitle() => RealtimeTranslationButtonRule.Title(
+        RunStatusText.Visibility == Visibility.Visible && IsCut(RunStatusText) ? RunStatusText.Text : null,
+        Models.LanguageData.GetProviderDisplay(_provider), SourceLangText.Text, TargetLangText.Text);
+
+    /// <summary>
+    /// The tooltip of the framing bar's message slot, decided as it opens: the whole sentence when the
+    /// slot had to cut it, and nothing at all for a sentence shown in full.
+    /// </summary>
+    private void MessageText_ToolTipOpening(object sender, System.Windows.Controls.ToolTipEventArgs e)
+    {
+        var text = (System.Windows.Controls.TextBlock)sender;
+        if (!IsCut(text))
+        {
+            e.Handled = true;
+            return;
+        }
+
+        text.ToolTip = text.Text;
+    }
+
+    /// <summary>Whether <paramref name="text"/> is showing less than its whole text — cut with … at its width.</summary>
+    private static bool IsCut(System.Windows.Controls.TextBlock text)
+    {
+        if (string.IsNullOrEmpty(text.Text)) return false;
+
+        var formatted = new FormattedText(
+            text.Text,
+            System.Globalization.CultureInfo.CurrentUICulture,
+            text.FlowDirection,
+            new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
+            text.FontSize,
+            System.Windows.Media.Brushes.Black,
+            VisualTreeHelper.GetDpi(text).PixelsPerDip);
+        return formatted.WidthIncludingTrailingWhitespace > text.ActualWidth + 0.5;
+    }
+
+    // ── Translation panel ────────────────────────────────────────────────────────────────────────
+
+    private void TranslationBtn_Click(object sender, RoutedEventArgs e)
+    {
+        // The press that started this click has already closed the panel if it was open; when it
+        // was, closing it was the whole answer.
+        var closedByPress = _panelClosedByPress;
+        _panelClosedByPress = false;
+        if (closedByPress)
+        {
+            Log.Info("Realtime translation panel: button pressed, the press closed the panel so it stays closed");
+            return;
+        }
+
+        Log.Info(
+            "Realtime translation panel: button pressed, mode={Mode} paused={Paused} loading={Loading} failing={Failing}",
+            _mode, _isPaused, _isLoadingModels, _failure.Message is not null);
+
+        // One thing open over the capsule at a time: they would open into the same space.
+        CloseAppearance();
+        CloseProfiles();
+        CloseFramings();
+
+        var panel = new RealtimeTranslationPanel(_provider, _sourceCode, _targetCode, PhysicalRect(Chrome), _screenBounds);
+        panel.ProviderPicked += (_, provider) => OnProviderPicked(provider);
+        panel.LanguagePicked += (_, pick) => OnLanguagePicked(pick.Kind, pick.Code);
+        panel.PackDownloadRequested += (_, code) => WatchPackDownload(code);
+        panel.Closed += (_, _) =>
+        {
+            if (!ReferenceEquals(_panel, panel)) return;
+            _panel = null;
+            TranslationBtn.Tag = null;
+        };
+
+        _panel = panel;
+        TranslationBtn.Tag = "Open";
+        panel.Show();
+    }
+
+    private void OnProviderPicked(Models.TranslationProvider provider)
+    {
+        if (!RealtimeProviderSwitch.IsChange(_provider, provider)) return;
+        ProviderChangeRequested?.Invoke(this, provider);
+    }
+
+    // The source language being downloaded at the user's request from this capsule, which goes into
+    // use when it lands, unless they have picked another since. Watched here rather than by the menu,
+    // which a press anywhere else puts away while the download carries on.
+    private string? _pendingPackCode;
+
+    private void WatchPackDownload(string code)
+    {
+        StopWatchingPackDownload();
+        _pendingPackCode = code;
+        foreach (var pack in Services.Ocr.OcrLanguagePacks.All)
+            pack.Changed += OnPackChanged;
+    }
+
+    private void StopWatchingPackDownload()
+    {
+        _pendingPackCode = null;
+        foreach (var pack in Services.Ocr.OcrLanguagePacks.All)
+            pack.Changed -= OnPackChanged;
+    }
+
+    private void OnPackChanged(object? sender, EventArgs e)
+    {
+        if (_pendingPackCode is not { } code || sender is not Services.Ocr.OcrLanguagePack pack ||
+            !ReferenceEquals(Services.Ocr.OcrLanguagePacks.ForCode(code), pack)) return;
+
+        if (pack.IsReady)
+        {
+            StopWatchingPackDownload();
+            OnLanguagePicked(RealtimeLanguageKind.Source, code);
+        }
+        else if (!pack.IsDownloading)
+        {
+            // Failed or cancelled. Whatever card is up says so; there is nothing to switch to.
+            StopWatchingPackDownload();
+        }
+    }
+
+    private void OnLanguagePicked(RealtimeLanguageKind kind, string code)
+    {
+        if (kind == RealtimeLanguageKind.Source && _pendingPackCode != code)
+            StopWatchingPackDownload();
+
+        var source = kind == RealtimeLanguageKind.Source ? code : _sourceCode;
+        var target = kind == RealtimeLanguageKind.Target ? code : _targetCode;
+
+        // Picking the language already in use is not a change.
+        if (string.Equals(source, _sourceCode, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(target, _targetCode, StringComparison.OrdinalIgnoreCase)) return;
+
+        LanguagesChangeRequested?.Invoke(this, (source, target));
+    }
+
+    /// <param name="reason">What closed it, for the log (#358).</param>
+    private void ClosePanel(string reason)
+    {
+        var panel = _panel;
+        if (panel is null) return;
+        _panel = null;
+        TranslationBtn.Tag = null;
+        panel.Dismiss(giveBackForeground: true, reason);
+    }
+
+    // ── 顯示外觀 (#355) ─────────────────────────────────────────────────────────────────────────
+
+    private void AppearanceBtn_Click(object sender, RoutedEventArgs e)
+    {
+        // Pressing it again is how the panel is put away: it stays open otherwise, so one value after
+        // another can be tried against the translation.
+        if (_appearance is not null)
+        {
+            CloseAppearance();
+            return;
+        }
+
+        ClosePanel("appearance panel opening");
+        CloseProfiles();
+        CloseFramings();
+
+        var panel = new RealtimeAppearancePanel(PhysicalRect(Chrome), _screenBounds);
+        panel.AppearanceChanged += (_, _) => AppearanceChanged?.Invoke(this, EventArgs.Empty);
+        panel.Closed += (_, _) =>
+        {
+            if (!ReferenceEquals(_appearance, panel)) return;
+            _appearance = null;
+            SetAppearanceOpen(false);
+        };
+
+        _appearance = panel;
+        SetAppearanceOpen(true);
+        panel.Show();
+    }
+
+    private void CloseAppearance()
+    {
+        var panel = _appearance;
+        if (panel is null) return;
+        _appearance = null;
+        SetAppearanceOpen(false);
+        panel.Dismiss();
+    }
+
+    private void FollowCapsule()
+    {
+        if (!IsLoaded) return;
+        if (_appearance is { } panel) panel.UpdateAnchor(PhysicalRect(Chrome));
+        if (_profiles is { } profiles) profiles.UpdateAnchor(PhysicalRect(Chrome));
+        if (_framings is { } framings) framings.UpdateAnchor(PhysicalRect(Chrome));
+        if (_panel is { } translation) translation.UpdateAnchor(PhysicalRect(Chrome));
+    }
+
+    // ── 翻譯區域預設 ────────────────────────────────────────────────────────────────────────────
+
+    private void FramingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        // Pressing it again is how the list is put away, as 模式's is: it stays open otherwise.
+        if (_framings is not null)
+        {
+            CloseFramings();
+            return;
+        }
+
+        // Always the list, even with nothing kept or one framing: saving lives in it too, and a press
+        // that sometimes opens a list and sometimes switches the screen's blocks is not one action.
+        OpenFramings();
+    }
+
+    /// <summary>
+    /// Opens the list of the framings kept for this monitor or application, with 儲存目前框選 at
+    /// the bottom — see <see cref="RealtimeFramingPanel"/>.
+    /// </summary>
+    /// <remarks>
+    /// Owned by the bar while framing, as the 模式 panel is, so it stays above the layer that covers
+    /// the whole screen; a window that only had Topmost would slide under it. It never takes the
+    /// foreground — every row is picked with the mouse — so opening it cannot cost a full-screen game
+    /// its focus.
+    /// </remarks>
+    public void OpenFramings()
+    {
+        // The list is framing's alone: switching while translating restarted the session under the
+        // user, and its button is on the framing bar only.
+        if (_mode != RealtimeControlMode.Edit) return;
+
+        ClosePanel("framing list opening");
+        CloseAppearance();
+        CloseProfiles();
+
+        RealtimeFramingPanel panel;
+        try
+        {
+            var (list, target) = RealtimeSessionController.Instance.FramingList();
+            panel = new RealtimeFramingPanel(PhysicalRect(Chrome), _screenBounds, list, target);
+            if (Owner is not null) panel.Owner = this;
+        }
+        catch (Exception ex)
+        {
+            // A press that cannot open the list costs the press, not the session.
+            Log.Error(ex, "Realtime framing list could not be opened");
+            return;
+        }
+
+        panel.Picked += (_, id) =>
+        {
+            CloseFramings();
+            FramingChosen?.Invoke(this, id);
+        };
+        panel.SaveRequested += (_, _) =>
+        {
+            CloseFramings();
+            SaveFramingRequested?.Invoke(this, EventArgs.Empty);
+        };
+        panel.UpdateRequested += (_, id) =>
+        {
+            CloseFramings();
+            FramingUpdateRequested?.Invoke(this, id);
+        };
+        panel.RestoreRequested += (_, id) =>
+        {
+            CloseFramings();
+            FramingRestoreRequested?.Invoke(this, id);
+        };
+        panel.SkipRequested += (_, _) =>
+        {
+            CloseFramings();
+            FramingSkipRequested?.Invoke(this, EventArgs.Empty);
+        };
+        panel.Closed += (_, _) =>
+        {
+            if (!ReferenceEquals(_framings, panel)) return;
+            _framings = null;
+            SetHeldDown(FramingsEditBtn, false);
+        };
+
+        _framings = panel;
+        SetHeldDown(FramingsEditBtn, true);
+        try
+        {
+            panel.Show();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Realtime framing list could not be shown");
+            CloseFramings();
+        }
+    }
+
+    /// <summary>
+    /// Redraws an open 翻譯區域預設 for the blocks as they are now: a block was moved, drawn or
+    /// removed with the list open, or the kept framings changed on the page.
+    /// </summary>
+    /// <remarks>
+    /// Coalesced to one redraw per dispatcher pass: a block being dragged reports itself many times a
+    /// second, and the list only needs to be right once the pointer stops.
+    /// </remarks>
+    public void RefreshFramings()
+    {
+        if (_framings is null || _framingsRefreshQueued) return;
+        _framingsRefreshQueued = true;
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _framingsRefreshQueued = false;
+            if (_framings is not { } panel) return;
+
+            try
+            {
+                var (list, target) = RealtimeSessionController.Instance.FramingList();
+                panel.Rebuild(list, target);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex, "Realtime framing list could not be refreshed");
+            }
+        }), DispatcherPriority.Background);
+    }
+
+    private bool _framingsRefreshQueued;
+
+    public void CloseFramings()
+    {
+        var panel = _framings;
+        if (panel is null) return;
+        _framings = null;
+        SetHeldDown(FramingsEditBtn, false);
+        panel.Dismiss();
+    }
+
+    /// <summary>Esc while framing: puts the framing list away, if it is the thing that is open.</summary>
+    /// <returns>Whether there was a list to take Esc.</returns>
+    public bool TryDismissFramings()
+    {
+        if (_framings is null) return false;
+        CloseFramings();
+        return true;
+    }
+
+    // ── 模式 (翻譯中調整模式) ────────────────────────────────────────────────────────────────────
+
+    // The 模式 button on the bar showing now: the running capsule's, or the framing bar's.
+    private System.Windows.Controls.Button ProfilesButton =>
+        _mode == RealtimeControlMode.Edit ? ProfilesEditBtn : ProfilesBtn;
+
+    private void ProfilesBtn_Click(object sender, RoutedEventArgs e)
+    {
+        // Human-paced, and the first thing to look at if the panel is reported as not opening, as the
+        // translation panel logs its own (#358).
+        Log.Info("Realtime mode panel button pressed, mode={Mode} open={Open}", _mode, _profiles is not null);
+
+        // Pressing it again is how the panel is put away, as 顯示外觀's is: it stays open otherwise,
+        // so one value after another can be tried against the translation.
+        if (_profiles is not null)
+        {
+            CloseProfiles();
+            return;
+        }
+
+        OpenProfiles(null);
+    }
+
+    /// <summary>
+    /// Opens the 模式 panel on block <paramref name="block"/> — or on the block it last showed this
+    /// sitting — or, when it is open already, turns it to that block.
+    /// </summary>
+    /// <remarks>
+    /// From the running capsule's 模式, and while framing from the bar's 模式 and from a block's own
+    /// 模式設定…. With no block framed there is nothing to tune, and the bar says so the way 開始翻譯
+    /// does.
+    /// </remarks>
+    public void OpenProfiles(int? block)
+    {
+        if (_profiles is { } open)
+        {
+            if (block is { } index) open.SelectBlock(index);
+            return;
+        }
+
+        if (RealtimeSessionController.Instance.PanelBlocks.Count == 0)
+        {
+            ShowMessage(LocalizationService.Get("S.Realtime.NeedOneBlock"));
+            return;
+        }
+
+        // One thing open over the capsule at a time: they open into the same space.
+        ClosePanel("mode panel opening");
+        CloseAppearance();
+        CloseFramings();
+
+        var button = ProfilesButton;
+        RealtimeProfilePanel panel;
+        try
+        {
+            panel = new RealtimeProfilePanel(PhysicalRect(Chrome), _screenBounds, block ?? _profileBlock);
+
+            // While framing, owned by this bar, which the edit layer owns: a window owned is kept
+            // above its owner, so the panel is above a layer that covers the whole screen at the top
+            // of the topmost band, as the bar is. Unowned, it opened underneath and looked as if the
+            // press had done nothing. Not while running, where it stands alone as 顯示外觀 does.
+            if (Owner is not null) panel.Owner = this;
+        }
+        catch (Exception ex)
+        {
+            // A press that cannot open the panel costs the press, not the session.
+            Log.Error(ex, "Realtime mode panel could not be opened");
+            return;
+        }
+        panel.Closed += (_, _) =>
+        {
+            _profileBlock = panel.SelectedBlock;
+            if (!ReferenceEquals(_profiles, panel)) return;
+            _profiles = null;
+            SetHeldDown(button, false);
+        };
+
+        _profiles = panel;
+        SetHeldDown(button, true);
+        try
+        {
+            panel.Show();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Realtime mode panel could not be shown");
+            CloseProfiles();
+        }
+    }
+
+    /// <summary>
+    /// Esc while framing, after a block's list: puts away what is open on the 模式 panel, or else the
+    /// panel itself.
+    /// </summary>
+    /// <returns>Whether there was a panel to take Esc.</returns>
+    public bool TryDismissProfiles()
+    {
+        if (_profiles is not { } panel) return false;
+        if (!panel.TryDismissInner()) CloseProfiles();
+        return true;
+    }
+
+    public void CloseProfiles()
+    {
+        var panel = _profiles;
+        if (panel is null) return;
+        _profiles = null;
+        SetHeldDown(ProfilesBtn, false);
+        SetHeldDown(ProfilesEditBtn, false);
+        panel.Dismiss();
+    }
+
+    private static void SetHeldDown(System.Windows.Controls.Button button, bool open)
+    {
+        // A button held down while a panel is open must not explain itself over the panel a press
+        // later: the pointer is still on it, and the tooltip would come up on the list it opened.
+        // Switched off with the hold and back with it — see the panel's own close, which always
+        // passes false.
+        System.Windows.Controls.ToolTipService.SetIsEnabled(button, !open);
+
+        if (open)
+        {
+            button.SetResourceReference(ForegroundProperty, "AppAccent");
+            button.SetResourceReference(BackgroundProperty, "ToolbarGroupBg");
+        }
+        else
+        {
+            button.ClearValue(ForegroundProperty);
+            button.ClearValue(BackgroundProperty);
+        }
+    }
+
+    /// <summary>The button held down while its panel is open, in 原文對照's way of showing a state.</summary>
+    private void SetAppearanceOpen(bool open)
+    {
+        // The same rule as SetHeldDown: the pointer stays on the button that opened the panel, and
+        // its tooltip would come up over the panel if it stayed enabled.
+        System.Windows.Controls.ToolTipService.SetIsEnabled(AppearanceBtn, !open);
+
+        if (open)
+        {
+            AppearanceBtn.SetResourceReference(ForegroundProperty, "AppAccent");
+            AppearanceBtn.SetResourceReference(BackgroundProperty, "ToolbarGroupBg");
+        }
+        else
+        {
+            AppearanceBtn.ClearValue(ForegroundProperty);
+            AppearanceBtn.ClearValue(BackgroundProperty);
+        }
+    }
+
+    // Screen pixels, through WPF's own transform to the device — which already carries this
+    // window's LayoutTransform and render scale.
+    private static System.Drawing.Rectangle PhysicalRect(FrameworkElement element)
+    {
+        var topLeft = element.PointToScreen(new System.Windows.Point(0, 0));
+        var bottomRight = element.PointToScreen(new System.Windows.Point(element.ActualWidth, element.ActualHeight));
+        return System.Drawing.Rectangle.FromLTRB(
+            (int)Math.Round(topLeft.X), (int)Math.Round(topLeft.Y),
+            (int)Math.Round(bottomRight.X), (int)Math.Round(bottomRight.Y));
     }
 
     // SetResourceReference rather than an assigned brush: the theme can still be switched from the
@@ -521,12 +1331,17 @@ public partial class RealtimeControlWindow : Window
     // Paused is the secondary text brush rather than a colour of its own: this bar has no amber, and
     // inventing one for a state the user asked for would read as a warning. Grey is the absence of
     // the accent — which is exactly what a paused session is — and it stays legible in both themes.
-    private void SetDotState(bool failed) =>
-        StatusDot.SetResourceReference(
-            System.Windows.Shapes.Shape.FillProperty,
-            failed
-                ? "AppError"
-                : _isPaused ? "AppTextSecondary" : "AppAccent");
+    private void SetDotState(bool failed)
+    {
+        var brush = failed
+            ? "AppError"
+            : _isPaused ? "AppTextSecondary" : "AppAccent";
+        StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, brush);
+
+        // The docked handle's arrow is the same light, for a bar tucked away behind it (#459).
+        _dotBrushKey = brush;
+        _handle?.SetArrowBrush(brush);
+    }
 
     private void ApplyPauseButton()
     {
@@ -592,6 +1407,13 @@ public partial class RealtimeControlWindow : Window
 
     private void ClampIntoScreen()
     {
+        // Docked, the place is the edge — and the height along it the user picked.
+        if (DockShown)
+        {
+            PlaceDocked();
+            return;
+        }
+
         int x = Math.Clamp(
             _position.X, _screenBounds.Left, Math.Max(_screenBounds.Left, _screenBounds.Right - PhysicalWidth));
         int y = Math.Clamp(
@@ -610,6 +1432,18 @@ public partial class RealtimeControlWindow : Window
     // own position in screen pixels, and mixing in a DIP delta would drift on a scaled display.
     private void Chrome_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        // A press on the bar itself, not one of its buttons, is a press outside 顯示外觀, as it is
+        // for the lists: put away rather than dragged along, where the bar could end up under it.
+        CloseAppearance();
+        CloseProfiles();
+
+        // Docked, the bar stays against its handle: dragged, the two go up and down the edge together.
+        if (DockShown)
+        {
+            if (StartBarDockDrag()) ((UIElement)sender).CaptureMouse();
+            return;
+        }
+
         _isDragging = true;
         _dragStartMouse = System.Windows.Forms.Control.MousePosition;
         _dragStartPosition = _position;
@@ -618,6 +1452,14 @@ public partial class RealtimeControlWindow : Window
 
     private void Chrome_MouseMove(object sender, MouseEventArgs e)
     {
+        if (_barDockDragging)
+        {
+            // Let go somewhere the release never reached the bar.
+            if (e.LeftButton != MouseButtonState.Pressed) Chrome_MouseLeftButtonUp(sender, null);
+            else DragBarAlongDock();
+            return;
+        }
+
         if (!_isDragging) return;
 
         var mouse = System.Windows.Forms.Control.MousePosition;
@@ -627,8 +1469,15 @@ public partial class RealtimeControlWindow : Window
         ClampIntoScreen();
     }
 
-    private void Chrome_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    private void Chrome_MouseLeftButtonUp(object sender, MouseButtonEventArgs? e)
     {
+        if (_barDockDragging)
+        {
+            EndBarDockDrag();
+            ((UIElement)sender).ReleaseMouseCapture();
+            return;
+        }
+
         if (!_isDragging) return;
         _isDragging = false;
         ((UIElement)sender).ReleaseMouseCapture();
@@ -639,6 +1488,8 @@ public partial class RealtimeControlWindow : Window
     private void EditBtn_Click(object sender, RoutedEventArgs e) => EditRequested?.Invoke(this, EventArgs.Empty);
 
     private void PauseBtn_Click(object sender, RoutedEventArgs e) => PauseToggleRequested?.Invoke(this, EventArgs.Empty);
+
+    private void HideBtn_Click(object sender, RoutedEventArgs e) => HideToggleRequested?.Invoke(this, EventArgs.Empty);
 
     private void CaptureBtn_Click(object sender, RoutedEventArgs e) => CaptureRequested?.Invoke(this, EventArgs.Empty);
 

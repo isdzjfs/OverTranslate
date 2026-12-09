@@ -28,6 +28,13 @@ public partial class MainWindow : Window
     private GlobalHotkey? _realtimePauseHotkey;
     private GlobalHotkey? _quickLookupHotkey;
     private GlobalHotkey? _quickTranslateHotkey;
+    private GlobalHotkey? _realtimeCompareHotkey;
+    // Whether the 原文對照 key has been asked for in the session that is up, so a session gets one
+    // attempt and one message if another program holds the combination — see SyncSessionHotkey.
+    private bool _realtimeCompareHotkeyTried;
+    // 隱藏譯文's key, held on the same terms as 原文對照's.
+    private GlobalHotkey? _realtimeHideHotkey;
+    private bool _realtimeHideHotkeyTried;
     private GlobalAuxiliaryHotkeys? _auxiliaryHotkeys;
     private OverlayWindow? _overlayWindow;
     private ScreenCaptureWindow? _captureWindow;
@@ -41,6 +48,8 @@ public partial class MainWindow : Window
     private Models.AnnotationTool _annotationTool = AnnotationPanelWindow.DefaultTool;
     private GlobalEscapeHook? _escapeHook; // lives for the whole capture session, see CloseAll
     private SystemRecoveryYield? _recoveryYield; // same lifetime; lets Task Manager out from under the layers
+    private CaptureCopyKeyHook? _copyKey; // Ctrl+C 複製截圖, for the capture's whole life; see SyncCaptureCopyKey
+    private readonly PendingCaptureCopy _pendingCopy = new(); // a Ctrl+C taken before the toolbar was up
     private CancellationTokenSource? _sessionCts; // cancelled on teardown so abandoned work stops
     private EventHandler? _overlayClosedHandler; // tracked so we can detach before re-translate
     // Recognition and translation are not owned here — see AppServices. This window is one of two
@@ -57,7 +66,6 @@ public partial class MainWindow : Window
 
     // Shared by 翻譯 and 複製原文: both recognise the same crop with the same arguments.
     private readonly CaptureOcrReuse _ocrReuse = new();
-    private readonly CaptureTranslationCache _captureTranslationCache = new();
 
     // What the translator answered, one entry per group. Copying, the translation window and the
     // toolbar read this, and they must keep reading it: placement below may cut a group up so that
@@ -77,7 +85,28 @@ public partial class MainWindow : Window
     private double _lastSelPhysWidth;
     private double _lastSelPhysHeight;
     private bool _lastVerticalText;
+    // The target those bubbles are in. Restoring them after a failed re-translation into another
+    // target used to draw them in the new target's font and punctuation forms — Japanese columns
+    // in Segoe UI, once the new target was one set across (#315).
+    private string _lastTargetLang = "";
     private int _selectionSessionId;
+
+    // 過濾數字與縮寫 over the capture on screen: what was asked for and answered, group by group,
+    // with the shapes and the request the bubbles were drawn from, so the switch can be turned
+    // either way without translating again what already has an answer. Null until a translation
+    // is on screen, and while one is on its way.
+    private CaptureFilteredTranslation? _captureFilter;
+    private CaptureBubbleShapes? _captureFilterShapes;
+    private TranslateRequest? _captureFilterRequest;
+    // A translation of this capture is on its way: the switch waits for it — see ApplyCaptureFilter.
+    private bool _captureTranslating;
+
+    // What the translation on screen was made with that the fields above do not say: the service,
+    // which is part of what 編輯框選範圍 checks before restoring.
+    private Models.TranslationProvider _lastProvider;
+
+    // The translation 編輯框選範圍 took off the screen, for 翻譯 to put back when nothing changed.
+    private readonly CaptureReframe _reframe = new();
 
     public MainWindow()
     {
@@ -107,11 +136,15 @@ public partial class MainWindow : Window
         // about a window created after it started, so a popup left up would be read back into the
         // subtitles — see OnQuickLookupHotkeyPressed, which is the half that keeps a new one out.
         RealtimeSessionController.Instance.StateChanged += OnRealtimeStateChanged;
+
+        // Ctrl+C 複製截圖 switched in the toolbar's menu mid-capture takes effect there and then.
+        SettingsService.Instance.CaptureOptionsChanged += (_, _) => SyncCaptureCopyKey();
     }
 
     private void OnRealtimeStateChanged(object? sender, EventArgs e) =>
         Dispatcher.BeginInvoke(new Action(() =>
         {
+            SyncSessionHotkeys();
             if (!RealtimeSessionController.Instance.IsActive) return;
 
             QuickLookup.QuickLookupWindow.Dismiss();
@@ -182,6 +215,12 @@ public partial class MainWindow : Window
         _quickTranslateHotkey = new GlobalHotkey(GlobalHotkey.QuickTranslateId);
         _quickTranslateHotkey.HotkeyPressed += OnQuickTranslateHotkeyPressed;
 
+        // Created here like the rest but not registered with them: see SyncSessionHotkey.
+        _realtimeCompareHotkey = new GlobalHotkey(GlobalHotkey.RealtimeCompareId);
+        _realtimeCompareHotkey.HotkeyPressed += OnRealtimeCompareHotkeyPressed;
+        _realtimeHideHotkey = new GlobalHotkey(GlobalHotkey.RealtimeHideId);
+        _realtimeHideHotkey.HotkeyPressed += OnRealtimeHideHotkeyPressed;
+
         var hooks = new Dictionary<HotkeyAction, GlobalHotkey>
         {
             [HotkeyAction.Capture] = _hotkey,
@@ -204,20 +243,21 @@ public partial class MainWindow : Window
                 continue;
             }
 
-            if (!binding.Enabled)
+            // Reachable through a hand-edited settings.json or one an older version wrote — the
+            // settings page refuses to record it — and refused here for the reason it is refused
+            // there: a bare typing key, or the Ctrl+C / Ctrl+V this application sends itself.
+            if (binding.Refused)
             {
-                Log.Info("Hotkey {Action} is switched off in settings", binding.Action);
+                Log.Warn(
+                    "Hotkey {Action} treated as not set: the stored {Display} (modifiers {Modifiers}, key {VirtualKey}) cannot be bound",
+                    binding.Action, HotkeyBindings.DisplayFor(settings, binding.Action),
+                    binding.Trigger.Modifiers, binding.Trigger.VirtualKey);
                 continue;
             }
 
-            // Reachable only through a hand-edited settings.json — the settings page refuses to
-            // record it — and refused here for the reason it is refused there: a bare typing key
-            // registered globally stops working in every other application.
-            if (!HotkeyBindings.IsBindable(binding.Trigger))
+            if (!binding.Enabled)
             {
-                Log.Warn(
-                    "Hotkey {Action} not registered: {Display} is a single key that cannot be claimed globally",
-                    binding.Action, binding.Trigger.VirtualKey);
+                Log.Info("Hotkey {Action} is not set", binding.Action);
                 continue;
             }
 
@@ -231,9 +271,80 @@ public partial class MainWindow : Window
         _auxiliaryHotkeys = new GlobalAuxiliaryHotkeys();
         _auxiliaryHotkeys.ShortcutPressed += OnAuxiliaryHotkeyPressed;
         _auxiliaryHotkeys.Register(resolved);
+
+        SyncSessionHotkeys();
     }
 
-    private void OnAuxiliaryHotkeyPressed(HotkeyAction action)
+    /// <summary>
+    /// Holds the 原文對照 and 隱藏譯文 combinations while a realtime session is up, and only then (#398).
+    /// </summary>
+    /// <remarks>
+    /// <para>The other shortcuts are registered from startup because each one starts something.
+    /// These only act on a session, so outside one they would do nothing — while still taking the
+    /// combination from every other application, which is what registering a hotkey does. Held for
+    /// the session, the cost is paid only by someone who is using the feature it belongs to.</para>
+    ///
+    /// <para>Run when a session starts or ends and after the shortcuts are rebound. A refusal from
+    /// Windows — another program got there first — is said once per session on the bar, the one
+    /// place the user is looking when the key does nothing. The mouse and controller buttons need
+    /// none of this: they are observed, never held, and the press is ignored with no session.</para>
+    /// </remarks>
+    private void SyncSessionHotkeys()
+    {
+        SyncSessionHotkey(
+            _realtimeCompareHotkey, HotkeyAction.RealtimeCompare, ref _realtimeCompareHotkeyTried,
+            "S.Realtime.CompareHotkeyTaken");
+        SyncSessionHotkey(
+            _realtimeHideHotkey, HotkeyAction.RealtimeHide, ref _realtimeHideHotkeyTried,
+            "S.Realtime.HideHotkeyTaken");
+    }
+
+    private void SyncSessionHotkey(GlobalHotkey? hotkey, HotkeyAction action, ref bool tried, string takenKey)
+    {
+        if (hotkey is null) return;
+
+        var controller = RealtimeSessionController.Instance;
+        var settings = SettingsService.Instance.Current;
+        var binding = HotkeyBindings.Resolve(settings).Single(b => b.Action == action);
+        var wanted = controller.IsActive &&
+                     binding.IsActive &&
+                     binding.InputKind == OverTranslate.Models.ShortcutInputKind.Keyboard &&
+                     HotkeyBindings.IsBindable(binding.Trigger);
+
+        if (!wanted)
+        {
+            hotkey.Unregister();
+            if (!controller.IsActive) tried = false;
+            return;
+        }
+
+        if (hotkey.IsRegistered) return;
+
+        var display = HotkeyBindings.DisplayFor(settings, action);
+        hotkey.Register(new WindowInteropHelper(this).Handle, binding.Modifiers, binding.VirtualKey);
+        if (hotkey.IsRegistered)
+        {
+            Log.Info("Session hotkey {Action} registered for the session", action);
+            return;
+        }
+
+        Log.Warn("Session hotkey {Action} {Display} is held by another program", action, display);
+        if (tried) return;
+        tried = true;
+        controller.ShowShortcutProblem(LocalizationService.Format(takenKey, display));
+    }
+
+    private void OnRealtimeCompareHotkeyPressed(object? sender, EventArgs e) =>
+        Dispatcher.Invoke(() => RealtimeSessionController.Instance.ToggleCompareFromShortcut());
+
+    private void OnRealtimeHideHotkeyPressed(object? sender, EventArgs e) =>
+        Dispatcher.Invoke(() => RealtimeSessionController.Instance.ToggleTranslationHiddenFromShortcut());
+
+    /// <param name="copiedSince">
+    /// Set when the shortcut was Ctrl+C+C, whose first Ctrl+C already copied the selection — see
+    /// <see cref="SelectedTextReader.ReadAsync"/>. Only the two features that read a selection use it.
+    /// </param>
+    private void OnAuxiliaryHotkeyPressed(HotkeyAction action, uint? copiedSince)
     {
         switch (action)
         {
@@ -247,10 +358,16 @@ public partial class MainWindow : Window
                 OnRealtimePauseHotkeyPressed(this, EventArgs.Empty);
                 break;
             case HotkeyAction.QuickLookup:
-                OnQuickLookupHotkeyPressed(this, EventArgs.Empty);
+                StartQuickLookup(pinned: false, copiedSince);
                 break;
             case HotkeyAction.QuickTranslate:
-                OnQuickTranslateHotkeyPressed(this, EventArgs.Empty);
+                RunQuickTranslate(copiedSince);
+                break;
+            case HotkeyAction.RealtimeCompare:
+                OnRealtimeCompareHotkeyPressed(this, EventArgs.Empty);
+                break;
+            case HotkeyAction.RealtimeHide:
+                OnRealtimeHideHotkeyPressed(this, EventArgs.Empty);
                 break;
         }
     }
@@ -302,6 +419,8 @@ public partial class MainWindow : Window
         _realtimePauseHotkey?.Unregister();
         _quickLookupHotkey?.Unregister();
         _quickTranslateHotkey?.Unregister();
+        _realtimeCompareHotkey?.Unregister();
+        _realtimeHideHotkey?.Unregister();
         _auxiliaryHotkeys?.Dispose();
         _auxiliaryHotkeys = null;
         RegisterHotkey();
@@ -366,16 +485,53 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Pauses a running realtime session, or resumes a paused one.
+    /// The 即時翻譯 shortcut: each press is the next step from wherever a session is (#324).
     /// </summary>
     /// <remarks>
-    /// Silent when there is no session, and while blocks are being framed: there is nothing running
-    /// to pause, and a key named after one action has nothing to say about a mode it does not apply
-    /// to. <see cref="Views.Realtime.RealtimeSessionController.TogglePause"/> is what decides that,
-    /// and the bar's own button is the other way in.
+    /// <para>No session: block framing, as 選取翻譯區塊 on the page would — with the blocks from
+    /// the last sitting put back, which is most of what makes this worth a key. Framing: 開始翻譯.
+    /// Translating: pause and resume, which is all this key used to do. Ending stays with the bar's
+    /// close button, as before.</para>
+    ///
+    /// <para>The first press frames rather than translating outright, even with blocks remembered.
+    /// They are physical pixels from an earlier sitting over whatever was on the screen then; a
+    /// press that put them back and started reading would translate the wrong places the moment
+    /// the scene had moved, with nothing to show it had. One more press is the price of seeing
+    /// them first.</para>
+    ///
+    /// <para>When the settings cannot start a session — no window picked, the picked one not open —
+    /// the translation window opens on the page that can fix it, saying why. Not a notification:
+    /// the press already asked for the screen to change, and the next thing the user has to do is
+    /// on that page anyway. Silent only while a capture is up, which is the one rule every other
+    /// shortcut here keeps too.</para>
     /// </remarks>
     private void OnRealtimePauseHotkeyPressed(object? sender, EventArgs e) =>
-        Dispatcher.Invoke(() => Views.Realtime.RealtimeSessionController.Instance.TogglePause());
+        Dispatcher.Invoke(OnRealtimeShortcut);
+
+    private void OnRealtimeShortcut()
+    {
+        var controller = Views.Realtime.RealtimeSessionController.Instance;
+        if (controller.IsActive)
+        {
+            if (controller.IsTranslating) controller.TogglePause();
+            else controller.StartTranslatingFromShortcut();
+            return;
+        }
+
+        if (IsCapturing) return;
+
+        var quickStart = Views.Realtime.RealtimeQuickStart.From(SettingsService.Instance.Current);
+        if (quickStart.Request is not { } request)
+        {
+            Log.Info("Realtime shortcut did not start a session: {Reason}", quickStart.RefusalKey);
+            ShellWindow.ShowOrActivate(ShellPage.Realtime).ShowRealtimeShortcutRefusal(quickStart.RefusalKey!);
+            return;
+        }
+
+        // Null when the shell is closed to the tray, which is the common case for a shortcut and
+        // means there is nothing to put away.
+        controller.Start(request, ShellWindow.Current);
+    }
 
     /// <summary>
     /// Brings 取詞翻譯's popup up over whatever the user is reading, unpinned.
@@ -397,18 +553,21 @@ public partial class MainWindow : Window
     /// </summary>
     /// <remarks>
     /// Turned away in the same two states as 取詞翻譯 and for the same reasons — a capture in
-    /// progress is a gesture of the user's not to be interrupted, and a realtime session composes
-    /// the monitor without this application's own layers, so a card created afterwards would be read
-    /// back into the subtitles. Silently in both cases: this shortcut is silent whenever it has
-    /// nothing to do, and one refusal that talks would be the exception nobody expects.
+    /// progress is a gesture of the user's not to be interrupted, and so are blocks being framed.
+    /// A realtime session that is translating is not one of them (#326): replying in a chat whose
+    /// other side is being translated is what someone would want both for at once, and the session
+    /// leaves the card out of what it reads. Silently in both cases: this shortcut is silent whenever
+    /// it has nothing to do, and one refusal that talks would be the exception nobody expects.
     /// </remarks>
-    private void OnQuickTranslateHotkeyPressed(object? sender, EventArgs e) =>
+    private void OnQuickTranslateHotkeyPressed(object? sender, EventArgs e) => RunQuickTranslate(null);
+
+    private void RunQuickTranslate(uint? copiedSince) =>
         Dispatcher.Invoke(async () =>
         {
             if (HasActiveSession) return;
-            if (RealtimeSessionController.Instance.IsActive) return;
+            if (RealtimeSessionController.Instance is { IsActive: true, IsTranslating: false }) return;
 
-            await Views.QuickTranslate.QuickTranslateFlow.RunAsync();
+            await Views.QuickTranslate.QuickTranslateFlow.RunAsync(copiedSince);
         });
 
     /// <summary>
@@ -436,22 +595,24 @@ public partial class MainWindow : Window
     /// The one way in to 取詞翻譯, holding the guards both doors have to pass.
     /// </summary>
     /// <remarks>
-    /// Turned away in the two states where a window of ours must not appear, and for two different
-    /// reasons. During a capture the user is framing or reading a screen of their own and a popup
+    /// Turned away in the two states where a window of ours must not appear, both of them gestures
+    /// in progress. During a capture the user is framing or reading a screen of their own and a popup
     /// dropped into it takes the foreground away mid-gesture — the same reason the translation
-    /// window stays out, and silent for the same reason. During a realtime session it is the session
-    /// that cannot afford it: a monitor capture is composed without this application's own overlays
-    /// (#94), a popup created afterwards is not on that list, and a session would end up reading and
-    /// translating this window's text back to the user. That one is announced, because the shortcut
-    /// is otherwise available everywhere and silence would read as breakage.
+    /// window stays out, and silent for the same reason. Framing realtime blocks is the same kind of
+    /// moment, on a layer over the whole screen; that one is announced, because the shortcut is
+    /// otherwise available everywhere and silence would read as breakage.
+    ///
+    /// A session that is translating no longer turns it away (#326). It used to, because the session
+    /// would have read the popup back as part of the screen; it leaves every window of ours out of
+    /// what it reads now, and keeps the popup above its subtitles.
     /// </remarks>
-    private void StartQuickLookup(bool pinned) =>
+    private void StartQuickLookup(bool pinned, uint? copiedSince = null) =>
         Dispatcher.Invoke(async () =>
         {
             if (HasActiveSession) return;
-            if (RefuseWhileRealtimeRuns()) return;
+            if (RefuseWhileFramingBlocks()) return;
 
-            await Views.QuickLookup.QuickLookupWindow.SummonAsync(pinned);
+            await Views.QuickLookup.QuickLookupWindow.SummonAsync(pinned, copiedSince);
         });
 
     /// <summary>
@@ -505,21 +666,20 @@ public partial class MainWindow : Window
         });
 
     /// <summary>
-    /// Turns 取詞翻譯 away while a realtime session owns the screen, and says why.
+    /// Turns 取詞翻譯 away while realtime blocks are being framed, and says why.
     /// </summary>
     /// <remarks>
-    /// Not about the OCR engine, which is what this used to be for and what
-    /// <see cref="Services.Realtime.RealtimeCaptureInterlude"/> now answers for captures. What rules
-    /// a popup out is the screen: a session composes the monitor without this application's own
-    /// layers (#94), a popup created afterwards is not on that list, and the session would end up
-    /// reading its text back to the user as if it were part of what they are watching.
+    /// Only framing: a session that is translating leaves the popup out of what it reads (#326).
+    /// Framing is a layer over the whole screen that the user is drawing on, and a popup opened into
+    /// it would be under that layer a second later.
     ///
     /// Told rather than ignored, because the shortcut is otherwise available everywhere and silence
     /// would read as breakage — see <see cref="StartQuickLookup"/>, which is the only way in here.
     /// </remarks>
-    private bool RefuseWhileRealtimeRuns()
+    private bool RefuseWhileFramingBlocks()
     {
-        if (!Views.Realtime.RealtimeSessionController.Instance.IsActive) return false;
+        if (Views.Realtime.RealtimeSessionController.Instance is not { IsActive: true, IsTranslating: false })
+            return false;
 
         ShowTrayNotification(
             LocalizationService.Get("S.Main.RealtimeRunningTitle"),
@@ -692,6 +852,10 @@ public partial class MainWindow : Window
             DisposeSessionHooks();
             _escapeHook = GlobalEscapeHook.Install(() => CloseAll("esc hook"));
 
+            // With Esc and for the same reason (r2): up before the box is, so a Ctrl+C the moment
+            // the mouse comes up is already ours. Whether it takes a given press is the box's say.
+            SyncCaptureCopyKey();
+
             // Paired with the Esc hook and for the same reason: these windows cover the screen, so
             // both ways out of a session that has gone wrong have to be set up before it can.
             _recoveryYield = SystemRecoveryYield.Install(ApplyCaptureTopmost);
@@ -743,6 +907,11 @@ public partial class MainWindow : Window
         _lastOcrBlocks     = ocrBlocks;
         _lastTranslatedBlocks = blocks;
         _lastColoredBlocks = blocks;
+        _captureFilter = null;
+        _captureFilterShapes = null;
+        _captureFilterRequest = null;
+        _captureTranslating = false;
+        _reframe.Clear();
         _lastSelPhysLeft   = selection.Left;
         _lastSelPhysTop    = selection.Top;
         _lastSelPhysWidth  = selection.Width;
@@ -752,6 +921,7 @@ public partial class MainWindow : Window
         _annotationTool = AnnotationPanelWindow.DefaultTool;
 
         var settings = SettingsService.Instance.Current;
+        _lastTargetLang = settings.TargetLanguage;
         ShowOverlay(
             blocks,
             ocrBlocks,
@@ -776,9 +946,11 @@ public partial class MainWindow : Window
         toolbar.CopyScreenshotRequested += OnCopyScreenshotRequested;
         toolbar.CloseAllRequested       += (_, _) => CloseAll("toolbar close");
         toolbar.BubblesVisibilityChanged += (_, visible) => _overlayWindow?.SetBubblesVisible(visible);
+        toolbar.FilterNumbersChanged    += (_, _) => ApplyCaptureFilter();
         toolbar.SpeakToggleRequested    += OnSpeakToggleRequested;
         toolbar.SpeakStopRequested      += (_, _) => _tts.Stop();
         toolbar.AnnotateModeChanged     += OnAnnotateModeChanged;
+        toolbar.EditSelectionRequested  += OnEditSelectionRequested;
         _toolbarWindow = toolbar;
         toolbar.SetTranslationState(hasTranslated);
         toolbar.SetToggleEnabled(blocks.Count > 0);
@@ -786,6 +958,14 @@ public partial class MainWindow : Window
         toolbar.Show();
 
         ApplyCaptureTopmost();
+
+        // A Ctrl+C that came between the box being settled and this toolbar: pressed now, as if
+        // the toolbar had been there for it.
+        if (_pendingCopy.ToolbarReady())
+        {
+            Log.Info("Ctrl+C 複製截圖 taken before the toolbar was up; copying now");
+            toolbar.RequestCopyScreenshot();
+        }
     }
 
     // On re-translate: update the existing overlay in-place to avoid z-order fights with
@@ -873,11 +1053,23 @@ public partial class MainWindow : Window
         // observing the token belonging to the session it was started for.
         var cancellationToken = _sessionCts?.Token ?? CancellationToken.None;
         var settings = SettingsService.Instance.Current;
-        var provider = settings.Capture.GetProvider(settings.Provider);
         var selRect  = requestCaptureWindow?.Selection
             ?? new System.Windows.Rect(_lastSelPhysLeft, _lastSelPhysTop, _lastSelPhysWidth, _lastSelPhysHeight);
+        var provider = settings.Provider;
 
-        if (AppServices.Translation.ProviderRequiresApiKey(provider) && string.IsNullOrWhiteSpace(settings.ApiKey))
+        // 翻譯 after 編輯框選範圍 with nothing changed: the translation taken off the screen goes
+        // straight back up — nothing read, nothing asked, no 翻譯中. Anything changed, and the held
+        // one is dropped here and this goes on as an ordinary translation.
+        if (requestCaptureWindow != null && _reframe.IsHolding &&
+            _reframe.Take(new CaptureReframe.Inputs(
+                requestCaptureWindow.Selection, req.SourceLang, req.TargetLang, req.IsVerticalText, provider)) is { } held &&
+            requestCaptureWindow.PrepareForProcessing(out _))
+        {
+            RestoreCaptureResult(held, requestCaptureWindow, requestToolbar);
+            return;
+        }
+
+        if (AppServices.Translation.RequiresApiKey && string.IsNullOrWhiteSpace(settings.ApiKey))
         {
             ShowNotice(
                 LocalizationService.Get("S.Main.MissingApiKeyTitle"),
@@ -886,18 +1078,21 @@ public partial class MainWindow : Window
         }
 
         requestToolbar?.SetBusy(true);
+        _captureTranslating = true;
 
         // Each stage's share of the wait, for the line written when the bubbles are up. Recognition,
         // the engine and the backdrop repair are each "the slow one" on some machine or screen, and
         // a report of a slow capture says nothing about which without this.
         var started = Stopwatch.GetTimestamp();
-        using var translationDiagnostic = CaptureTranslationDiagnostics.Begin(requestSessionId);
         long ocrMs = 0, translateMs = 0, backdropMs = 0;
 
-        // Whether the frame may still be handed back: this run is what locked it, and recognition —
-        // the one stage a redrawn box would fix — has not got past finding text yet. Cleared the
-        // moment there is text to translate, because from there the box is settled for good: the
-        // bubbles are laid out against it, so it must not move under them even if the engine fails.
+        // Whether the frame is handed straight back if this run ends without a translation: this run
+        // is what locked it, and recognition — the one stage a redrawn box would fix — has not got
+        // past finding text yet. Cleared the moment there is text to translate. From there the box
+        // stays locked under the bubbles laid out against it, and the screen stays clean of the
+        // frame and handles: people compare the translated capture against the original with other
+        // screenshot tools. The way back to the box is the user's to take, through 編輯框選範圍 on
+        // the toolbar — see OnEditSelectionRequested.
         bool frameStillRestorable = false;
 
         try
@@ -925,39 +1120,20 @@ public partial class MainWindow : Window
             using var workBitmap = ClonePixels(requestCaptureWindow.CroppedBitmap!);
 
             var stage = Stopwatch.GetTimestamp();
-            bool ocrReused = false;
-            List<TranslatedBlock>? imageTranslations = null;
-            if (provider == Models.TranslationProvider.Youdao)
-            {
-                _overlayWindow?.ShowProcessing(
-                    _lastSelPhysLeft, _lastSelPhysTop, _lastSelPhysWidth, _lastSelPhysHeight,
-                    LocalizationService.Get("S.Main.Translating"));
-                var result = await AppServices.Translation.TranslateYoudaoScreenshotAsync(
-                    workBitmap, req.SourceLang, req.TargetLang, settings.Capture.YoudaoDeviceId,
-                    cancellationToken, req.IsVerticalText);
-                if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
-                    return;
-                translateMs = ElapsedMs(stage);
-                _lastOcrBlocks = result.SourceBlocks;
-                imageTranslations = result.Blocks;
-            }
-            else
-            {
-                var recognition = await RecognizeCropAsync(
-                    requestCaptureWindow,
-                    workBitmap,
-                    req.SourceLang,
-                    req.IsVerticalText,
-                    req.LayoutMode,
-                    () => IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow),
-                    cancellationToken, progressKey: "S.Main.Translating");
-                if (recognition is not (var recognizedBlocks, var reused))
-                    return;
-                ocrReused = reused;
-                ocrMs = ElapsedMs(stage);
-                _lastOcrBlocks = recognizedBlocks;
-            }
+            var recognition = await RecognizeCropAsync(
+                requestCaptureWindow,
+                workBitmap,
+                req.SourceLang,
+                req.IsVerticalText,
+                req.LayoutMode,
+                () => IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow),
+                cancellationToken,
+                progressKey: "S.Main.Translating");
+            if (recognition is not (var recognizedBlocks, var ocrReused))
+                return;
+            ocrMs = ElapsedMs(stage);
 
+            _lastOcrBlocks = recognizedBlocks;
             if (_lastOcrBlocks.Count == 0)
             {
                 requestToolbar?.SetTranslationState(false);
@@ -968,6 +1144,7 @@ public partial class MainWindow : Window
                 return;
             }
 
+            // Locked from here until the user asks for the box back; see above.
             frameStillRestorable = false;
 
             _overlayWindow?.ShowProcessing(
@@ -980,43 +1157,14 @@ public partial class MainWindow : Window
             // Recognition is available even while translation is still pending.
             _overlayWindow?.ShowOcrDebug(_lastOcrBlocks, _lastSelPhysLeft, _lastSelPhysTop);
 
-            stage = Stopwatch.GetTimestamp();
-            List<TranslatedBlock> translated;
-            if (imageTranslations is not null)
-            {
-                translated = imageTranslations;
-            }
-            else if (provider is Models.TranslationProvider.Google or Models.TranslationProvider.GoogleChrome)
-            {
-                var cached = await _captureTranslationCache.TranslateAsync(
-                    _lastOcrBlocks, Models.TranslationProvider.Google, req.SourceLang, req.TargetLang,
-                    async missing =>
-                    {
-                        var (answer, _) = await AppServices.Translation.TranslateAsync(
-                            missing, req.SourceLang, req.TargetLang, settings.ApiKey,
-                            cancellationToken: cancellationToken, engine: provider);
-                        return answer;
-                    });
-                translated = cached.Blocks;
-                Log.Debug("Capture translation cache hits={Hits} requested={Requested}", cached.Hits, cached.Requests);
-            }
-            else
-            {
-                (translated, _) = await AppServices.Translation.TranslateAsync(
-                    _lastOcrBlocks, req.SourceLang, req.TargetLang, settings.ApiKey,
-                    cancellationToken: cancellationToken, engine: provider);
-            }
-            if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
-                return;
-            if (imageTranslations is null) translateMs = ElapsedMs(stage);
-
-            _lastTranslatedBlocks = [.. translated];
-
-            // Between the translation and the colour sampling, and it has to be exactly here.
-            // Placement is what decides the boxes the overlay will draw, and a colour sampled from
-            // a box that is about to be cut into four is the average of four backgrounds — the
-            // group box of a wrapped paragraph spans whatever the page put between its lines.
-            var placed = OverlayPlacement.Place(translated, CaptureLayoutPolicy.ForApplication(req.LayoutMode), req.IsVerticalText);
+            // Where every bubble goes and what colour it is, worked out now rather than after the
+            // translation: none of it depends on the text — see CaptureBubbleShapes. Placement has
+            // to come before the colours, because it decides the boxes the overlay will draw, and a
+            // colour sampled from a box that is about to be cut into four is the average of four
+            // backgrounds — the group box of a wrapped paragraph spans whatever the page put between
+            // its lines.
+            var layoutMode = CaptureLayoutPolicy.ForApplication(req.LayoutMode);
+            var bubbles = new CaptureBubbleShapes(_lastOcrBlocks, layoutMode, req.IsVerticalText, req.TargetLang);
 
             // Re-use sampled colours from the previous overlay, but only where the block at that
             // index is recognisably the same block. Re-translating after switching capture mode,
@@ -1024,9 +1172,9 @@ public partial class MainWindow : Window
             // boxes there are and where they sit, and a colour re-used across that lands a bubble
             // in the colours of whatever used to be at its index — quietly, with nothing on screen
             // to say the picture underneath was never looked at. Re-sampling costs a pass over the
-            // crop, next to nothing beside the OCR and the translation that just ran.
+            // crop, next to nothing beside the OCR and the translation.
             var previousVerticalText = _lastVerticalText;
-            var coloredTranslated = placed
+            var coloredShapes = bubbles.Shapes
                 .Select((b, i) =>
                 {
                     if (SampledColorReuse.CanReuse(
@@ -1049,19 +1197,70 @@ public partial class MainWindow : Window
                     return b with { BackgroundColor = bg, TextColor = fg };
                 })
                 .ToList();
+            bubbles.Colour(coloredShapes);
 
-            // Off the UI thread: this repairs the whole capture once, for every bubble that is
-            // about to be drawn over it. Null on failure, and the overlay then paints flat colour.
+            // Off the UI thread, and alongside the translation rather than after it: this repairs the
+            // whole capture once, under the same boxes, for every bubble that is about to be drawn
+            // over it. Null on failure, and the overlay then paints flat colour. Awaited before this
+            // request is left, whatever happens, because it reads this request's copy of the crop.
+            var backdropTask = Task.Run(() =>
+            {
+                var repairStarted = Stopwatch.GetTimestamp();
+                var repaired = CaptureBubbleBackdrop.Create(workBitmap, coloredShapes, cancellationToken);
+                backdropMs = ElapsedMs(repairStarted);
+                return repaired;
+            }, cancellationToken);
+
             stage = Stopwatch.GetTimestamp();
-            var backdrop = await Task.Run(
-                () => CaptureBubbleBackdrop.Create(workBitmap, coloredTranslated, cancellationToken),
-                cancellationToken);
+            // 過濾數字與縮寫: the groups with nothing to translate are not asked for. Off, every
+            // group is, in the list as it was read — see CaptureFilteredTranslation.
+            var filtered = new CaptureFilteredTranslation(
+                _lastOcrBlocks, settings.Capture.FilterNumbersAndAbbreviations);
+            var translation = filtered.TranslateAsync(async request => (await AppServices.Translation.TranslateAsync(
+                request, req.SourceLang, req.TargetLang, settings.ApiKey,
+                cancellationToken: cancellationToken)).Blocks);
+            CaptureBubbleBackdrop? backdrop;
+            try
+            {
+                backdrop = await backdropTask;
+            }
+            catch
+            {
+                // The translation is left to the session's cancellation; what it throws is seen.
+                _ = translation.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw;
+            }
+
+            var translated = await translation;
             if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
                 return;
-            backdropMs = ElapsedMs(stage);
+            translateMs = ElapsedMs(stage);
+
+            // One block per group again, the groups left out holding their own text. An answer
+            // that does not line up with what was asked is taken as it came, unfiltered.
+            var answer = translated.Taken ? filtered.Blocks() : translated.Answer;
+            _lastTranslatedBlocks = [.. answer];
+
+            // The answer lines up with what was read block for block; should it ever not, it is
+            // placed and coloured on its own. So is one that came back short of a filtered request:
+            // its blocks would line up with nothing.
+            var final = translated.Taken || translated.Asked.Count == _lastOcrBlocks.Count
+                ? bubbles.Final(answer)
+                : null;
+            var coloredTranslated = final
+                ?? [.. OverlayPlacement.Place(answer, layoutMode, req.IsVerticalText, req.TargetLang)
+                    .Select(b =>
+                    {
+                        var (bg, fg) = b.Tilt is { } tilt
+                            ? SourceTextColorSampler.ForCaptureOverlay(workBitmap, tilt.SampleArea)
+                            : SourceTextColorSampler.ForCaptureOverlay(
+                                workBitmap, b.Bounds, b.SourceLineBounds, req.IsVerticalText && !b.RunsAcross);
+                        return b with { BackgroundColor = bg, TextColor = fg };
+                    })];
 
             _lastColoredBlocks = coloredTranslated;
             _lastVerticalText = req.IsVerticalText;
+            _lastTargetLang = req.TargetLang;
             _lastBackdrop = backdrop;
             ShowOverlay(
                 coloredTranslated,
@@ -1074,14 +1273,22 @@ public partial class MainWindow : Window
                 req.TargetLang,
                 req.IsVerticalText,
                 backdrop);
+            // Kept only where the bubbles were cut from those shapes: the switch redraws them from
+            // the same shapes, and a fallback placement has none to redraw from.
+            _captureFilter = final is null ? null : filtered;
+            _captureFilterShapes = bubbles;
+            _captureFilterRequest = req;
+            _lastProvider = provider;
+            ShowFilteredGroups();
             requestToolbar?.SetTranslationState(true);
             requestToolbar?.SetToggleEnabled(coloredTranslated.Count > 0);
-            if (translated.Any(block => block.Untranslated))
+            if (answer.Any(block => block.Untranslated))
                 ShowNotice(
                     LocalizationService.Get("S.Main.TranslateFailedTitle"),
                     LocalizationService.Get("S.Error.NotTranslated"));
 
             // Sizes and times only, never the text: this is Info, in every diagnostic bundle.
+            // The backdrop runs alongside the translation, so the two times overlap.
             Log.Info("Capture translation done in {Total} ms: {Width}x{Height}, {Blocks} blocks, " +
                      "ocr {Ocr} ms{Reused:l}, translate {Translate} ms, backdrop {Backdrop} ms",
                 ElapsedMs(started), workBitmap.Width, workBitmap.Height, _lastOcrBlocks.Count,
@@ -1123,14 +1330,14 @@ public partial class MainWindow : Window
                 _lastSelPhysWidth,
                 _lastSelPhysHeight,
                 req.SourceLang,
-                req.TargetLang,
+                _lastTargetLang,
                 _lastVerticalText,
                 _lastBackdrop);
             requestToolbar?.SetTranslationState(_lastColoredBlocks.Count > 0);
             requestToolbar?.SetToggleEnabled(_lastColoredBlocks.Count > 0);
             ShowNotice(
                 LocalizationService.Get("S.Main.TranslateFailedTitle"),
-                LocalizationService.Format("S.Main.TranslateFailedBody", ex.Message));
+                ex.Message);
         }
         finally
         {
@@ -1145,8 +1352,203 @@ public partial class MainWindow : Window
                 requestToolbar?.SetSpeakableText(
                     _lastColoredBlocks.Count > 0 && SourceTextForSpeech().Length > 0);
                 requestToolbar?.SetBusy(false);
+
+                // The switch may have been turned while this was on its way.
+                _captureTranslating = false;
+                ApplyCaptureFilter();
             }
         }
+    }
+
+    /// <summary>
+    /// Brings the capture on screen into line with 過濾數字與縮寫 as it is set now: turned on, the
+    /// bubbles of the groups with nothing to translate fade out; turned off, those that were never
+    /// asked for are asked for — only those — and fade in with the rest of the left-out ones.
+    /// </summary>
+    /// <remarks>
+    /// <para>Nothing to do before a translation is on screen, and nothing while one is on its way:
+    /// that one runs this again when it lands, so the switch is never lost. Turned with nothing
+    /// translated yet, it only decides how the next translation goes.</para>
+    ///
+    /// <para>Only the groups the switch concerns are touched. Every other bubble keeps its answer
+    /// and its place, since a group left out is still laid out against — see
+    /// <see cref="CaptureFilteredTranslation"/> and <see cref="OverlayWindow.ApplyHidden"/>.</para>
+    /// </remarks>
+    private async void ApplyCaptureFilter()
+    {
+        if (_captureTranslating || _overlayWindow is null || _captureFilter is not { } state
+            || _captureFilterShapes is not { } shapes || _captureFilterRequest is not { } req)
+            return;
+
+        var settings = SettingsService.Instance.Current;
+        var on = settings.Capture.FilterNumbersAndAbbreviations;
+        if (state.Filter != on)
+        {
+            state.SetFilter(on);
+            ShowCaptureFilter(state, shapes);
+        }
+
+        if (!state.NeedsAsking) return;
+
+        var toolbar = _toolbarWindow;
+        var captureWindow = _captureWindow;
+        var sessionId = _selectionSessionId;
+        var cancellationToken = _sessionCts?.Token ?? CancellationToken.None;
+        var stillCurrent = () =>
+            IsCurrentSelectionSession(sessionId, toolbar, captureWindow) && ReferenceEquals(state, _captureFilter);
+
+        toolbar?.SetBusy(true);
+        try
+        {
+            var translated = await state.TranslateAsync(async request => (await AppServices.Translation.TranslateAsync(
+                request, req.SourceLang, req.TargetLang, settings.ApiKey,
+                cancellationToken: cancellationToken)).Blocks);
+            if (!stillCurrent()) return;
+
+            if (!translated.Taken)
+            {
+                Log.Warn("Capture filter: {Answered} answers for {Asked} groups, left as they were",
+                    translated.Answer.Count, translated.Asked.Count);
+                return;
+            }
+
+            ShowCaptureFilter(state, shapes);
+            if (translated.Answer.Any(block => block.Untranslated))
+                ShowNotice(
+                    LocalizationService.Get("S.Main.TranslateFailedTitle"),
+                    LocalizationService.Get("S.Error.NotTranslated"));
+            Log.Info("Capture filter off: {Asked} groups translated", translated.Asked.Count);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Translating the groups the capture filter had left out failed");
+            if (stillCurrent())
+                ShowNotice(LocalizationService.Get("S.Main.TranslateFailedTitle"), ex.Message);
+        }
+        finally
+        {
+            if (IsCurrentSelectionSession(sessionId, toolbar, captureWindow))
+                toolbar?.SetBusy(false);
+        }
+    }
+
+    /// <summary>
+    /// 編輯框選範圍: the translated capture goes back to how it was before translating — frame,
+    /// handles and move area up, the bubbles off so the original shows, the toolbar back to 翻譯 —
+    /// with the translation held aside in case the box is not changed after all.
+    /// </summary>
+    /// <remarks>
+    /// <para>Everything that reads the translation is cleared, not only the bubbles: copy, speak and
+    /// the 過濾數字與縮寫 switch would otherwise go on answering for a box the user is in the middle
+    /// of changing. 標記 is put away first, because it holds the handles back for as long as it is
+    /// on, and the handles are what this is for.</para>
+    ///
+    /// <para>Translating again is left to the 翻譯 button whatever 框選後自動翻譯 says: that switch
+    /// is about the first box of a capture, and adjusting one takes more than one drag.</para>
+    /// </remarks>
+    private void OnEditSelectionRequested(object? sender, EventArgs e)
+    {
+        if (_captureTranslating || _captureWindow is not { } captureWindow || _toolbarWindow is not { } toolbar)
+            return;
+        if (_lastColoredBlocks.Count == 0 || _captureFilterRequest is not { } req)
+            return;
+
+        CloseAnnotationPanel();
+        _tts.Stop();
+
+        _reframe.Hold(
+            new CaptureReframe.Inputs(captureWindow.Selection, req.SourceLang, req.TargetLang, req.IsVerticalText, _lastProvider),
+            TakeCaptureResult(req.SourceLang));
+        PutCaptureResult(CaptureResult.Empty(_lastTargetLang));
+
+        // The toggle first: it puts the bubbles back on as it resets, and the overlay clears them after.
+        toolbar.SetToggleEnabled(false);
+        toolbar.SetTranslationState(false);
+        toolbar.SetSpeakableText(false);
+        _overlayWindow?.UpdateBlocks(
+            [], [], _lastSelPhysLeft, _lastSelPhysTop, _lastSelPhysWidth, _lastSelPhysHeight,
+            req.SourceLang, _lastTargetLang, _lastVerticalText);
+        ShowFilteredGroups();
+
+        captureWindow.RestoreSelectionEditing();
+        Log.Info("Capture selection handed back for editing after translation");
+    }
+
+    /// <summary>
+    /// Puts back the translation <see cref="OnEditSelectionRequested"/> held aside, the box having
+    /// come back unchanged: the same bubbles, backdrop, filter, and copy and speak text.
+    /// </summary>
+    private void RestoreCaptureResult(CaptureResult held, ScreenCaptureWindow captureWindow, ToolbarWindow? toolbar)
+    {
+        PutCaptureResult(held);
+        _lastSelPhysLeft   = captureWindow.Selection.Left;
+        _lastSelPhysTop    = captureWindow.Selection.Top;
+        _lastSelPhysWidth  = captureWindow.Selection.Width;
+        _lastSelPhysHeight = captureWindow.Selection.Height;
+
+        _overlayWindow?.UpdateBlocks(
+            held.ColoredBlocks, held.OcrBlocks, _lastSelPhysLeft, _lastSelPhysTop, _lastSelPhysWidth, _lastSelPhysHeight,
+            held.SourceLang, held.TargetLang, held.VerticalText, held.Backdrop);
+        ShowFilteredGroups();
+
+        toolbar?.SetTranslationState(true);
+        toolbar?.SetToggleEnabled(held.HasTranslation);
+        toolbar?.SetSpeakableText(held.HasTranslation && SourceTextForSpeech().Length > 0);
+
+        Log.Info("Capture selection unchanged: previous translation restored without recognising or translating");
+
+        // The switch may have been turned while the box was being edited.
+        ApplyCaptureFilter();
+    }
+
+    /// <summary>The translation on screen, as one value; see <see cref="CaptureResult"/>.</summary>
+    private CaptureResult TakeCaptureResult(string sourceLang) => new(
+        _lastOcrBlocks, _lastTranslatedBlocks, _lastColoredBlocks, _lastBackdrop, _lastVerticalText,
+        sourceLang, _lastTargetLang, _captureFilter, _captureFilterShapes, _captureFilterRequest);
+
+    private void PutCaptureResult(CaptureResult result)
+    {
+        _lastOcrBlocks        = result.OcrBlocks;
+        _lastTranslatedBlocks = result.TranslatedBlocks;
+        _lastColoredBlocks    = result.ColoredBlocks;
+        _lastBackdrop         = result.Backdrop;
+        _lastVerticalText     = result.VerticalText;
+        _lastTargetLang       = result.TargetLang;
+        _captureFilter        = result.Filter;
+        _captureFilterShapes  = result.FilterShapes;
+        _captureFilterRequest = result.FilterRequest;
+    }
+
+    /// <summary>Hands the overlay the bubbles as <paramref name="state"/> has them now.</summary>
+    private void ShowCaptureFilter(CaptureFilteredTranslation state, CaptureBubbleShapes shapes)
+    {
+        var blocks = state.Blocks();
+        // The same groups as the shapes were cut from, so the same pieces: never null here.
+        if (shapes.Final(blocks) is not { } colored) return;
+
+        _lastTranslatedBlocks = blocks;
+        _lastColoredBlocks = colored;
+        ShowFilteredGroups();
+        _overlayWindow?.ApplyHidden(colored);
+    }
+
+    /// <summary>
+    /// Tells the debug boxes which groups the switch leaves out of the capture on screen, so they
+    /// are marked as left out rather than looking untranslated — see OverlayWindow.SetFilteredGroups.
+    /// None with the switch off.
+    /// </summary>
+    private void ShowFilteredGroups()
+    {
+        var state = _captureFilter;
+        var filtered = state is null
+            ? new HashSet<int>()
+            : Enumerable.Range(0, state.Source.Count).Where(state.IsLeftOut).ToHashSet();
+        // The bar as it is now, for the legend to keep clear of.
+        var bar = _toolbarWindow is { IsLoaded: true } toolbar ? toolbar.VisiblePhysicalBounds().Visible : System.Windows.Rect.Empty;
+        _overlayWindow?.SetFilteredGroups(state?.Source, filtered, bar);
     }
 
     // Deep copy of a capture crop, owned by the caller. Clone(Rectangle, PixelFormat) allocates a
@@ -1324,7 +1726,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        System.Windows.Clipboard.SetText(payload);
+        ClipboardWriter.SetText(payload);
         ShowNotice(
             LocalizationService.Get("S.Main.CopiedTitle"),
             LocalizationService.Get(
@@ -1375,12 +1777,20 @@ public partial class MainWindow : Window
                 result = composed;
             }
 
-            System.Windows.Clipboard.SetImage(result);
+            ClipboardWriter.SetImage(result);
             _toolbarWindow?.ShowScreenshotCopied();
 
             var settings = SettingsService.Instance.Current;
             if (!settings.SaveScreenshotToDisk)
             {
+                // 截圖後自動關閉 (#323): the copy is the whole of what was asked for, and the notice
+                // would only flash on a toolbar that is about to go.
+                if (settings.Capture.CloseAfterCopy)
+                {
+                    CloseAll("copy and close");
+                    return;
+                }
+
                 ShowNotice(
                     LocalizationService.Get("S.Main.CopiedTitle"),
                     LocalizationService.Get("S.Main.CopiedBody"), NoticeKind.Success);
@@ -1391,6 +1801,15 @@ public partial class MainWindow : Window
             try
             {
                 var savedPath = ScreenshotSaveService.Save(result, settings.ScreenshotSavePath);
+
+                // Closed only once the file is written. A failed save below keeps the capture up,
+                // since its notice is the only place the user would learn the file is not there.
+                if (settings.Capture.CloseAfterCopy)
+                {
+                    CloseAll("copy and close");
+                    return;
+                }
+
                 ShowNotice(
                     LocalizationService.Get("S.Main.CopiedTitle"),
                     LocalizationService.Format("S.Main.CopiedAndSavedBody", savedPath), NoticeKind.Success);
@@ -1448,9 +1867,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             Log.Warn(ex, "Toolbar text-to-speech failed");
-            ShowNotice(
-                LocalizationService.Get("S.Main.SpeakFailedTitle"),
-                LocalizationService.Format("S.Main.SpeakFailedBody", ex.Message));
+            ShowNotice(LocalizationService.Get("S.Main.SpeakFailedTitle"), TtsService.FailureText(ex, lang));
         }
     }
 
@@ -1491,6 +1908,7 @@ public partial class MainWindow : Window
         DisposeSessionHooks();
         CancelSession();
         _ocrReuse.Clear();
+        _reframe.Clear();
 
         // A voice reading a selection that is no longer on screen has nothing left to be about, and
         // nothing would be left to stop it: the button that does is going with the toolbar.
@@ -1563,6 +1981,11 @@ public partial class MainWindow : Window
 
         _captureWindow?.SetAnnotationHold(true);
         _overlayWindow.BeginAnnotating(panel.Tool, panel.InkColor, panel.Thickness, panel.InkOpacity);
+        _overlayWindow.SetAnnotationTextStyle(
+            panel.TextSize, panel.TextBold, panel.TextItalic, panel.TextUnderline, panel.TextStrikethrough);
+        _overlayWindow.KeepTextEditingOnPress = panel.ContainsPhysical;
+        _overlayWindow.AnnotationSizeWheel -= OnAnnotationSizeWheel;
+        _overlayWindow.AnnotationSizeWheel += OnAnnotationSizeWheel;
 
         // Ctrl+Z and Ctrl+Y, for as long as the panel is up. Nothing in this session takes the
         // keyboard focus, so the two buttons on the panel are otherwise the only way to reach these.
@@ -1577,6 +2000,9 @@ public partial class MainWindow : Window
         panel.SetHistoryState(_overlayWindow.CanUndoAnnotation, _overlayWindow.CanRedoAnnotation);
     }
 
+    /// <summary>The wheel turned during a stroke or with a 文字 box open (#373): the panel owns the sizes.</summary>
+    private void OnAnnotationSizeWheel(int notches) => _annotationPanel?.NudgeSize(notches);
+
     /// <summary>
     /// Pushes what the panel now says onto the pen, and holds it for the rest of this capture.
     /// </summary>
@@ -1590,6 +2016,9 @@ public partial class MainWindow : Window
         _overlayWindow?.SetAnnotationColor(_annotationPanel.InkColor);
         _overlayWindow?.SetAnnotationThickness(_annotationPanel.Thickness);
         _overlayWindow?.SetAnnotationOpacity(_annotationPanel.InkOpacity);
+        _overlayWindow?.SetAnnotationTextStyle(
+            _annotationPanel.TextSize, _annotationPanel.TextBold, _annotationPanel.TextItalic,
+            _annotationPanel.TextUnderline, _annotationPanel.TextStrikethrough);
 
         // Deliberately not placed again. 螢光筆 carries a control the other two do not, so the panel
         // is wider in that mode — and left alone it simply grows to the right, because the window
@@ -1653,6 +2082,7 @@ public partial class MainWindow : Window
         _annotationKeys = null;
 
         _overlayWindow?.EndAnnotating();
+        if (_overlayWindow is not null) _overlayWindow.KeepTextEditingOnPress = null;
         _captureWindow?.SetAnnotationHold(false);
 
         // The panel edits the preferences in memory as the user goes; they are written once here
@@ -1674,6 +2104,57 @@ public partial class MainWindow : Window
 
         _recoveryYield?.Dispose();
         _recoveryYield = null;
+
+        _copyKey?.Dispose();
+        _copyKey = null;
+        _pendingCopy.Clear();
+    }
+
+    /// <summary>
+    /// Puts Ctrl+C 複製截圖 (#445) on or takes it off, as the switch and the session now stand.
+    /// </summary>
+    /// <remarks>
+    /// Called as the capture comes up, with the Esc hook, and again whenever the switch changes, so
+    /// turning it on or off mid-capture works from that moment. The teardown takes the hook off with
+    /// the other session hooks. Which presses it takes is decided by the capture window's
+    /// <see cref="ScreenCaptureWindow.SelectionState"/>, read from the hook's own thread.
+    /// </remarks>
+    private void SyncCaptureCopyKey()
+    {
+        var captureWindow = _captureWindow;
+        bool want = CaptureCopyKey.ShouldListen(
+            SettingsService.Instance.Current.Capture.CopyOnCtrlC, captureWindow != null);
+        if (want == (_copyKey != null)) return;
+
+        if (want)
+        {
+            _copyKey = CaptureCopyKeyHook.Install(
+                () => CaptureCopyKey.TakesCopy(captureWindow!.SelectionState),
+                () => OnCaptureCopyKey(captureWindow!));
+            Log.Info("Ctrl+C 複製截圖 listening");
+        }
+        else
+        {
+            _copyKey!.Dispose();
+            _copyKey = null;
+            Log.Info("Ctrl+C 複製截圖 stopped");
+        }
+    }
+
+    /// <summary>A Ctrl+C taken by <see cref="CaptureCopyKeyHook"/>, on the dispatcher.</summary>
+    /// <remarks>
+    /// A box still being drawn or adjusted is settled where it is first (SettleForCopy), which for a
+    /// first drag finishes the selection exactly as letting go would — the toolbar is built on the
+    /// way back from that, and the copy waits for it in <see cref="_pendingCopy"/>.
+    /// </remarks>
+    private void OnCaptureCopyKey(ScreenCaptureWindow captureWindow)
+    {
+        // This capture's: one that has since ended, or been replaced, has nothing to copy.
+        if (!ReferenceEquals(captureWindow, _captureWindow)) return;
+        if (!captureWindow.SettleForCopy()) return;
+
+        if (_pendingCopy.Request(_toolbarWindow != null))
+            _toolbarWindow!.RequestCopyScreenshot();
     }
 
     // Puts the session's windows where the recovery watch says they belong. Called both when it
@@ -1757,6 +2238,7 @@ public partial class MainWindow : Window
         _trayMenu.OpenTranslationRequested += (_, _) => OnTrayLeftClick();
         _trayMenu.SetRealtimeRunning(Views.Realtime.RealtimeSessionController.Instance.IsActive);
         _trayMenu.OpenSettingsRequested    += (_, _) => OpenSettings();
+        _trayMenu.ShowControlBarRequested  += (_, _) => Views.Realtime.RealtimeSessionController.Instance.ShowControlBar();
         _trayMenu.ExitRequested            += (_, _) => ExitApp();
         _trayMenu.Closed                   += (_, _) => _trayMenu = null;
         _trayMenu.Show();
@@ -1790,7 +2272,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private static void OpenShell() => ShellWindow.ShowOrActivate();
 
-    private void ExitApp()
+    internal void ExitApp()
     {
         // Its overlays are Topmost and click-through; left behind by a shutdown they would be
         // painted onto the desktop with no process left to close them.
@@ -1801,6 +2283,8 @@ public partial class MainWindow : Window
         _realtimePauseHotkey?.Dispose();
         _quickLookupHotkey?.Dispose();
         _quickTranslateHotkey?.Dispose();
+        _realtimeCompareHotkey?.Dispose();
+        _realtimeHideHotkey?.Dispose();
         _auxiliaryHotkeys?.Dispose();
         _auxiliaryHotkeys = null;
         if (_notifyIcon != null)

@@ -2,6 +2,7 @@ using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using OverTranslate.Services;
 using OverTranslate.Services.Ocr;
@@ -63,15 +64,83 @@ public sealed class MangaVerticalRoutingTests : IDisposable
     }
 
     [Fact]
-    public async Task NoHardwareGpu_ReadsTheColumns_WithoutTryingToLoad()
+    public async Task NoHardwareGpu_RunsOnTheCpu_AndFallsBackWhenThatFails()
     {
         var store = Store();
         await store.DownloadAsync();
         using var manga = new MangaOcrEngine(store, NoGpu);
 
-        Assert.Equal("only a software adapter (WARP)", manga.UnavailableReason);
-        Assert.Equal(MangaUnavailable.NoGpu, manga.Unavailable);
+        // Nothing stands in the way beforehand: the CPU is tried.
+        Assert.Null(manga.UnavailableReason);
+        Assert.Equal(OverTranslate.Models.MangaModelDevice.Cpu, manga.RunsOn);
         Assert.Equal(Signature(await Columnsread(null)), Signature(await Columnsread(manga)));
+        // These files are not models: the CPU load fails, and the page was read with the columns.
+        Assert.Equal(MangaUnavailable.LoadFailed, manga.Unavailable);
+        Assert.StartsWith("loading on the CPU failed", manga.UnavailableReason);
+    }
+
+    [Fact]
+    public async Task ReadingTheColumnsInstead_IsLoggedOnceForEachReason()
+    {
+        var store = Store();
+        await store.DownloadAsync();
+        using var manga = new MangaOcrEngine(store, NoGpu);
+
+        var target = new NLog.Targets.MemoryTarget { Layout = "${level}|${message}" };
+        var config = NLog.LogManager.Configuration ?? new NLog.Config.LoggingConfiguration();
+        var rule = new NLog.Config.LoggingRule(typeof(MangaOcrEngine).FullName, NLog.LogLevel.Debug, target);
+        config.LoggingRules.Add(rule);
+        NLog.LogManager.Configuration = config;
+        try
+        {
+            for (int i = 0; i < 3; i++) await Columnsread(manga);
+            manga.Enabled = false;
+            await Columnsread(manga);
+            await Columnsread(manga);
+        }
+        finally
+        {
+            config.LoggingRules.Remove(rule);
+            NLog.LogManager.Configuration = config;
+        }
+
+        // The failed load is the reason, and switched off says nothing new: the failure is still the
+        // reason given first. Its message names this test's own folder, so no test beside it adds.
+        var reason = manga.UnavailableReason!;
+        Assert.Contains(_root, reason);
+        var logged = target.Logs.Where(line => line.StartsWith("Info|") && line.Contains(_root)).ToList();
+        Assert.Equal([$"Info|Vertical Japanese is read with the column pipeline: \"{reason}\""], logged);
+    }
+
+    [Fact]
+    public void TheBlocksSentToTheColumnPipeline_AreCountedByReason()
+    {
+        MangaReader[] readers =
+        [
+            MangaReader.Manga, MangaReader.ColumnsDown, MangaReader.ColumnsDown,
+            MangaReader.ColumnsAcross, MangaReader.ColumnsAcross, MangaReader.ColumnsDown,
+        ];
+
+        Assert.Equal(new MangaRoutes(Wide: 2, Leaning: 1, AcrossKept: 0, AcrossSent: 2),
+            MangaRoutes.Of(readers, new HashSet<int> { 2 }));
+    }
+
+    [Fact]
+    public void AnAdapterThatCannotBeFound_IsLeftForOnnxRuntimeToTry() =>
+        Assert.Null(DirectMlDevice.Direct3D12Problem(new DirectMlDevice.Adapter(99, "gone", 0x10DE, 1, false, 0)));
+
+    [Fact]
+    public void AnOrtMessageLostToTheCodePage_IsGivenWindowsOwnWordsAgain()
+    {
+        const string message = "[ErrorCode:RuntimeException] dml_provider_factory.cc(524) tid(f8) 887A0004 ���t�Τ��\n next line";
+
+        var readable = MangaOcrEngine.Readable(message);
+
+        Assert.DoesNotContain('�', readable);
+        Assert.StartsWith("[ErrorCode:RuntimeException] dml_provider_factory.cc(524) tid(f8) 887A0004 ", readable);
+        Assert.True(readable.Length > message.IndexOf("887A0004") + 10, readable);
+        Assert.EndsWith("\n next line", readable);
+        Assert.Equal("nothing lost 887A0004", MangaOcrEngine.Readable("nothing lost 887A0004"));
     }
 
     [Fact]
@@ -112,16 +181,25 @@ public sealed class MangaVerticalRoutingTests : IDisposable
         await store.DownloadAsync();
         using var manga = new MangaOcrEngine(store, BrokenGpu);
 
+        // A process loads DirectML once, so after a test that ran the real models (see
+        // RealMangaModelsFactAttribute) every other file is refused for that reason before it is looked at.
+        var loadedAlready = GetModuleHandleW("DirectML.dll") != IntPtr.Zero;
+
         Assert.Equal(Signature(await Columnsread(null)), Signature(await Columnsread(manga)));
         Assert.Equal(MangaUnavailable.LoadFailed, manga.Unavailable);
-        Assert.Contains("Authenticode", manga.UnavailableReason);
+        Assert.Contains(loadedAlready ? "another DirectML.dll was loaded already" : "Authenticode", manga.UnavailableReason);
 
         // Changed after the download: the hash says so before the signature is asked.
         File.WriteAllBytes(store.RuntimePath!, [8, 7, 6, 5, 4, 3, 2, 1]);
-        Assert.Contains("does not hash", DirectMlDevice.Load(store.RuntimePath, manifest.DirectMl.Files[0]));
+        Assert.Contains("does not hash", DirectMlDevice.Problem(store.RuntimePath!, manifest.DirectMl.Files[0]));
+        Assert.NotNull(DirectMlDevice.Load(store.RuntimePath, manifest.DirectMl.Files[0]));
         File.Delete(store.RuntimePath!);
-        Assert.Contains("not been downloaded", DirectMlDevice.Load(store.RuntimePath, manifest.DirectMl.Files[0]));
+        Assert.Contains("not been downloaded", DirectMlDevice.Problem(store.RuntimePath!, manifest.DirectMl.Files[0]));
+        Assert.NotNull(DirectMlDevice.Load(store.RuntimePath, manifest.DirectMl.Files[0]));
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern IntPtr GetModuleHandleW(string moduleName);
 
     [Fact]
     public async Task AnotherLanguage_NeverReachesTheModels()
@@ -223,65 +301,60 @@ public sealed class MangaVerticalRoutingTests : IDisposable
         (new DirectMlDevice.Adapter(0, "Some GPU", 0x10DE, 1, false, 8L << 30), null);
 
     [Fact]
-    public async Task WithAGpu_TheModelsCanBeDownloaded()
-    {
-        var server = new Serve();
-        using var manga = new MangaOcrEngine(Store(server), AGpu);
-
-        Assert.Equal(MangaUnavailable.None, manga.DeviceSupport);
-        await manga.DownloadModelsAsync();
-
-        Assert.Equal(Roles.Length, server.Requests);
-    }
-
-    [Fact]
-    public async Task WithoutAGpu_NothingIsDownloaded_AndItIsKnownBeforehand()
+    public async Task WithoutAGpu_TheModelsCanStillBeDownloaded()
     {
         var server = new Serve();
         var store = Store(server);
         using var manga = new MangaOcrEngine(store, NoGpu);
 
-        // Asked with nothing downloaded: the answer does not wait for 301 MB.
-        Assert.Equal(MangaModelState.NotDownloaded, store.State);
-        Assert.Equal(MangaUnavailable.NoGpu, manga.DeviceSupport);
+        await store.DownloadAsync();
 
-        await Assert.ThrowsAsync<NotSupportedException>(() => manga.DownloadModelsAsync());
-        Assert.Equal(0, server.Requests);
-        Assert.False(Directory.Exists(Path.Combine(_root, "v1")));
+        Assert.Equal(Roles.Length, server.Requests);
+        Assert.Equal(MangaUnavailable.None, manga.Unavailable);
     }
 
     [Fact]
-    public void TheAdapterCheck_RunsOnce()
+    public void TheGpuCheck_RunsOnce()
     {
-        var asked = 0;
-        using var manga = new MangaOcrEngine(Store(new Serve()), () => { asked++; return NoGpu(); });
+        int adapters = 0, direct3D12 = 0;
+        using var manga = new MangaOcrEngine(Store(new Serve()), () => { adapters++; return AGpu(); },
+            direct3D12Problem: _ => { direct3D12++; return null; });
 
-        _ = manga.DeviceSupport;
-        _ = manga.DeviceSupport;
-        _ = manga.Unavailable;
+        _ = manga.GpuProblem;
+        _ = manga.RunsOn;
+        _ = manga.RunsOn;
+        _ = manga.AdapterName;
 
-        Assert.Equal(1, asked);
+        Assert.Equal(1, adapters);
+        Assert.Equal(1, direct3D12);
     }
 
     [Theory]
-    // Nothing downloaded: a GPU means it can be; none means it cannot.
-    [InlineData("NotDownloaded", "None", "NotDownloaded", false, "NotDownloaded")]
-    [InlineData("NotDownloaded", "NoGpu", "NotDownloaded", false, "Unsupported")]
-    [InlineData("NotDownloaded", "None", "NotDownloaded", true, "Failed")]
-    // Downloaded on a machine that no longer has a GPU: not supported, still deletable.
-    [InlineData("Ready", "NoGpu", "NoGpu", false, "Unsupported")]
-    // Downloaded and a GPU, but loading or reading failed: the existing 無法使用.
-    [InlineData("Ready", "None", "LoadFailed", false, "Unusable")]
-    [InlineData("Ready", "None", "ReadFailed", false, "Unusable")]
-    [InlineData("Ready", "None", "None", false, "Ready")]
+    [InlineData("NotDownloaded", "NotDownloaded", false, "NotDownloaded")]
+    [InlineData("NotDownloaded", "NotDownloaded", true, "Failed")]
+    // Downloaded, but loading or reading failed: 無法使用.
+    [InlineData("Ready", "LoadFailed", false, "Unusable")]
+    [InlineData("Ready", "ReadFailed", false, "Unusable")]
+    [InlineData("Ready", "None", false, "Ready")]
     // Switched off on the card: its own state, not 無法使用.
-    [InlineData("Ready", "None", "Disabled", false, "Disabled")]
-    [InlineData("Downloading", "None", "NotDownloaded", false, "Downloading")]
-    [InlineData("Unavailable", "NoGpu", "NotDownloaded", false, "Hidden")]
-    public void TheCard_ShowsWhatTheMachineAndTheStoreSay(
-        string store, string device, string engine, bool failed, string expected) =>
+    [InlineData("Ready", "Disabled", false, "Disabled")]
+    [InlineData("Downloading", "NotDownloaded", false, "Downloading")]
+    [InlineData("Unavailable", "NotDownloaded", false, "Hidden")]
+    public void TheCard_ShowsWhatTheEngineAndTheStoreSay(
+        string store, string engine, bool failed, string expected) =>
         Assert.Equal(expected,
             OverTranslate.Views.Settings.MangaModelCard.StateOf(
-                Enum.Parse<MangaModelState>(store), Enum.Parse<MangaUnavailable>(device),
-                Enum.Parse<MangaUnavailable>(engine), failed).ToString());
+                Enum.Parse<MangaModelState>(store), Enum.Parse<MangaUnavailable>(engine), failed).ToString());
+
+    [Theory]
+    // An earlier version here, this one not: 已更新, with the download button.
+    [InlineData("NotDownloaded", "NotDownloaded", false, "Outdated")]
+    // A failed download says why first.
+    [InlineData("NotDownloaded", "NotDownloaded", true, "Failed")]
+    [InlineData("Downloading", "NotDownloaded", false, "Downloading")]
+    public void TheCard_WithAnotherVersionHere_SaysTheModelsWereUpdated(
+        string store, string engine, bool failed, string expected) =>
+        Assert.Equal(expected,
+            OverTranslate.Views.Settings.MangaModelCard.StateOf(
+                Enum.Parse<MangaModelState>(store), Enum.Parse<MangaUnavailable>(engine), failed, otherVersion: true).ToString());
 }

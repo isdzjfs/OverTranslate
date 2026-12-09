@@ -21,6 +21,12 @@ public partial class ToolbarWindow : Window
     public event EventHandler? CloseAllRequested;
     public event EventHandler<bool>? BubblesVisibilityChanged;
 
+    /// <summary>
+    /// 過濾數字與縮寫 was turned on or off in the 設定 menu — already saved, to be applied to the
+    /// capture on screen as well. See CaptureFilteredTranslation.
+    /// </summary>
+    public event EventHandler<bool>? FilterNumbersChanged;
+
     /// <summary>The speak button was pressed: start reading, or stop if already reading.</summary>
     public event EventHandler? SpeakToggleRequested;
 
@@ -49,6 +55,7 @@ public partial class ToolbarWindow : Window
     private bool _initializingLayoutMode = true;
     private bool _syncingDebug = true;
     private bool _syncingCapture;
+    private bool _syncingProvider;
     private bool _ignoreMoreClick;
 
     // Whether there is recognised text to read, and whether it is being read right now. The voice
@@ -91,11 +98,15 @@ public partial class ToolbarWindow : Window
         _selPhysHeight = selPhysHeight;
 
         InitializeComponent();
+        // The card the info mark opens is a popup of its own; its tags follow the switch through this.
+        foreach (var tag in FilterNumbersTags.Children.OfType<System.Windows.Controls.ContentControl>())
+            tag.Tag = FilterNumbersSwitch;
         SyncDebugSwitches(this, EventArgs.Empty);
         SyncCaptureSwitches(this, EventArgs.Empty);
         SettingsService.Instance.OcrDebugChanged += SyncDebugSwitches;
         SettingsService.Instance.CaptureOptionsChanged += SyncCaptureSwitches;
         SettingsService.Instance.MangaModelOptionsChanged += SyncCaptureSwitches;
+        SettingsService.Instance.ProviderVisibilityChanged += RebuildProviderBox;
         Closed += (_, _) =>
         {
             MorePopup.IsOpen = false;
@@ -103,13 +114,12 @@ public partial class ToolbarWindow : Window
             SettingsService.Instance.OcrDebugChanged -= SyncDebugSwitches;
             SettingsService.Instance.CaptureOptionsChanged -= SyncCaptureSwitches;
             SettingsService.Instance.MangaModelOptionsChanged -= SyncCaptureSwitches;
+            SettingsService.Instance.ProviderVisibilityChanged -= RebuildProviderBox;
         };
         LocationChanged += (_, _) => MorePopup.IsOpen = false;
         MoreBtn.MouseLeave += (_, _) => _ignoreMoreClick = false;
 
-        bool verticalText = SettingsService.Instance.Current.Capture.VerticalText;
-        HorizontalSeg.IsChecked = !verticalText;
-        VerticalSeg.IsChecked = verticalText;
+        InitializeDirectionSwitch(SettingsService.Instance.Current.Capture.VerticalText);
         _initializingDirection = false;
 
         // A mode this build cannot read — a file from a later release, or one still naming a v1
@@ -129,6 +139,8 @@ public partial class ToolbarWindow : Window
         RenderMangaHint();
 
         // Attach after initial values are set so initialization doesn't trigger a save
+        _sourcePicker = new global::OverTranslate.Controls.OcrSourcePicker(SrcLangBox, () => LanguageData.DefaultOcrSourceLanguage);
+        Closed += (_, _) => _sourcePicker.Dispose();
         SrcLangBox.SelectionChanged  += SrcLangBox_SelectionChanged;
         TgtLangBox.SelectionChanged  += TgtLangBox_SelectionChanged;
         ProviderBox.SelectionChanged += ProviderBox_SelectionChanged;
@@ -137,11 +149,13 @@ public partial class ToolbarWindow : Window
         // checks the right half above; this places the thumb under it on the first rendered frame.
         Loaded += (_, _) =>
         {
-            RenderDirectionThumb(animate: false);
             RenderLayoutModeThumb(animate: false);
         };
 
         RenderSpeakButton();
+        RenderToggleButton();
+        RenderTranslateButton();
+        InitializeLabels();
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -219,11 +233,18 @@ public partial class ToolbarWindow : Window
         else
             top = _selPhysTop + _selPhysHeight - tbH - 2 * scale;
 
+        // The labels grow away from the selection, so they never cover what is being read.
+        _labelsPreferAbove = top == yAbove;
+
         ScreenGeometry.MoveToPhysical(this, (int)Math.Round(left), (int)Math.Round(top));
     }
 
+    private readonly global::OverTranslate.Controls.OcrSourcePicker _sourcePicker;
+
     private void SrcLangBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
+        if (_sourcePicker.Intercept(e)) return;
+
         SaveCurrentLanguageSelection();
 
         // The source language is what decides whether there is a voice to read with — see
@@ -233,8 +254,7 @@ public partial class ToolbarWindow : Window
     }
 
     // Whether this page will go to the manga models; see MangaModelHintText.
-    private void RenderMangaHint() => MangaHint.Show(
-        IsVerticalText && ProviderBox.SelectedValue is not TranslationProvider.Youdao, CurrentSourceLang);
+    private void RenderMangaHint() => MangaHint.Show(IsVerticalText, CurrentSourceLang);
 
     private void TgtLangBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
@@ -243,9 +263,12 @@ public partial class ToolbarWindow : Window
 
     private void ProviderBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
-        if (ProviderBox.SelectedValue is not TranslationProvider provider) return;
+        if (_syncingProvider || ProviderBox.SelectedValue is not TranslationProvider provider) return;
         SaveProviderSelection(provider);
-        RenderMangaHint();
+
+        // The box was wide enough for a hidden service it can no longer show; it fits what is left.
+        if (e.RemovedItems.OfType<ProviderItem>().Any(item => item.IsHiddenSelection))
+            SizeSelectorsToClosedLabels();
     }
 
     private void SwapBtn_Click(object sender, RoutedEventArgs e)
@@ -256,8 +279,10 @@ public partial class ToolbarWindow : Window
         // Target → Source: use explicit language mapping (e.g. ZH-HANT stays traditional)
         if (tgtVal != null)
         {
+            // A language still to be downloaded falls through to 自動, as one the list does not have
+            // does: a swap should not stop to ask about a download.
             var sourceCode = LanguageData.MapTargetToSourceCode(tgtVal);
-            SrcLangBox.SelectedValue = sourceCode;
+            SrcLangBox.SelectedValue = OcrLanguagePacks.IsUsable(sourceCode) ? sourceCode : null;
             if (SrcLangBox.SelectedValue == null) SrcLangBox.SelectedIndex = 0;
         }
 
@@ -280,7 +305,7 @@ public partial class ToolbarWindow : Window
     /// your mind about. The release still runs the ordinary click, which finds the option already
     /// chosen and does nothing.
     /// </remarks>
-    private void DirectionSegment_PreviewMouseLeftButtonDown(
+    private void LayoutModeSegment_PreviewMouseLeftButtonDown(
         object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
         if (sender is System.Windows.Controls.RadioButton segment) segment.IsChecked = true;
@@ -300,28 +325,6 @@ public partial class ToolbarWindow : Window
     /// <para>The travel is one column's width, which is the pill's own width because the two columns
     /// share a size — see the tray's ColumnDefinitions.</para>
     /// </remarks>
-    private void DirectionSegment_Checked(object sender, RoutedEventArgs e)
-    {
-        // Fires once while the XAML is still being parsed, for the half that opens checked — at
-        // which point the other half does not exist yet and neither does the pill. The constructor
-        // applies the stored choice after parsing, and Loaded places the thumb after layout.
-        if (DirectionThumb is null || DirectionThumbShift is null || VerticalSeg is null) return;
-
-        if (!_initializingDirection)
-            SaveTextDirectionSelection();
-
-        RenderDirectionThumb(animate: IsLoaded);
-        RenderMangaHint();
-    }
-
-    /// <inheritdoc cref="DirectionSegment_PreviewMouseLeftButtonDown"/>
-    private void LayoutModeSegment_PreviewMouseLeftButtonDown(
-        object sender, System.Windows.Input.MouseButtonEventArgs e)
-    {
-        if (sender is System.Windows.Controls.RadioButton segment) segment.IsChecked = true;
-    }
-
-    /// <inheritdoc cref="DirectionSegment_Checked"/>
     private void LayoutModeSegment_Checked(object sender, RoutedEventArgs e)
     {
         // InterfaceModeSeg, because that is the half CurrentLayoutMode reads. This fires once while
@@ -358,27 +361,6 @@ public partial class ToolbarWindow : Window
             });
     }
 
-    private void RenderDirectionThumb(bool animate)
-    {
-        double target = IsVerticalText ? DirectionThumb.ActualWidth : 0;
-
-        // Before the tray has been laid out there is no distance to travel and nothing to see; the
-        // Loaded callback runs this again once the shared columns have their final width.
-        if (!animate || DirectionThumb.ActualWidth <= 0)
-        {
-            DirectionThumbShift.BeginAnimation(System.Windows.Media.TranslateTransform.XProperty, null);
-            DirectionThumbShift.X = target;
-            return;
-        }
-
-        DirectionThumbShift.BeginAnimation(
-            System.Windows.Media.TranslateTransform.XProperty,
-            new DoubleAnimation(target, TimeSpan.FromMilliseconds(220))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            });
-    }
-
     private void TranslateBtn_Click(object sender, RoutedEventArgs e)
         => RequestTranslate();
 
@@ -400,18 +382,17 @@ public partial class ToolbarWindow : Window
     private void TtsBtn_Click(object sender, RoutedEventArgs e)
         => SpeakToggleRequested?.Invoke(this, EventArgs.Empty);
 
-    /// <summary>Puts the toggle's icon and label on the same side of what pressing it would do.</summary>
+    /// <summary>Holds the toggle down while the original is on screen.</summary>
     /// <remarks>
-    /// The eye is the action, like the label beside it: plain while the translation is on
-    /// screen, because pressing reveals the original; struck through while the original is,
-    /// because pressing puts it away again. A fixed eye under a label that changed was the
-    /// icon disagreeing with the word next to it every second press.
+    /// Set from the state rather than left to the click, so the two cannot drift apart: the bubbles
+    /// are also put back from outside, by a new translation (SetToggleEnabled). The name a screen
+    /// reader announces is what pressing does, as the label under it used to say.
     /// </remarks>
     private void RenderToggleButton()
     {
-        ToggleHideSlash.Visibility = _bubblesVisible ? Visibility.Collapsed : Visibility.Visible;
-        ToggleLabel.Text = LocalizationService.Get(
-            _bubblesVisible ? "S.Toolbar.ShowSource" : "S.Toolbar.ShowTranslation");
+        ToggleBtn.IsChecked = !_bubblesVisible;
+        System.Windows.Automation.AutomationProperties.SetName(ToggleBtn, LocalizationService.Get(
+            _bubblesVisible ? "S.Toolbar.ShowSource" : "S.Toolbar.ShowTranslation"));
         RenderCopyTextButton();
     }
 
@@ -424,6 +405,16 @@ public partial class ToolbarWindow : Window
 
     private void CopyShotBtn_Click(object sender, RoutedEventArgs e)
         => CopyScreenshotRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>
+    /// Ctrl+C 複製截圖 (#445): presses 截圖 if it can be pressed, and does nothing when it cannot —
+    /// the key is the button, not a second way round it.
+    /// </summary>
+    public void RequestCopyScreenshot()
+    {
+        if (!IsVisible || !CopyShotBtn.IsVisible || !CopyShotBtn.IsEnabled) return;
+        CopyScreenshotRequested?.Invoke(this, EventArgs.Empty);
+    }
 
     private void AnnotateBtn_Click(object sender, RoutedEventArgs e)
         => AnnotateModeChanged?.Invoke(this, IsAnnotating);
@@ -490,10 +481,8 @@ public partial class ToolbarWindow : Window
     private void SetBusy(bool busy, string busyLabelKey)
     {
         _isBusy = busy;
-        TranslateBtn.IsEnabled = !busy;
-        TranslateLabel.Text = LocalizationService.Get(
-            busy ? busyLabelKey
-                 : _hasTranslated ? "S.Toolbar.Retranslate" : "S.Toolbar.Translate");
+        _busyLabelKey = busyLabelKey;
+        RenderTranslateButton();
         ToggleBtn.IsEnabled = !_isBusy && _toggleEnabled;
         CopyTextBtn.IsEnabled = !busy;
         OpenWindowBtn.IsEnabled = !_isBusy;
@@ -563,9 +552,7 @@ public partial class ToolbarWindow : Window
     {
         _hasTranslated = hasTranslated;
         RenderCopyTextButton();
-        if (!_isBusy)
-            TranslateLabel.Text = LocalizationService.Get(
-                hasTranslated ? "S.Toolbar.Retranslate" : "S.Toolbar.Translate");
+        RenderTranslateButton();
     }
 
     private void RenderCopyTextButton()
@@ -573,10 +560,10 @@ public partial class ToolbarWindow : Window
         bool copiesTranslation =
             ResolveCopyTextKind(_hasTranslated, _bubblesVisible) == CopyTextKind.Translation;
 
-        CopyTextLabel.Text = LocalizationService.Get(
+        System.Windows.Automation.AutomationProperties.SetName(CopyTextBtn, LocalizationService.Get(
             copiesTranslation
                 ? "S.Toolbar.CopyTranslation"
-                : "S.Toolbar.CopyText");
+                : "S.Toolbar.CopyText"));
         CopySourceMark.Visibility = copiesTranslation ? Visibility.Collapsed : Visibility.Visible;
         CopyTranslationMark.Visibility = copiesTranslation ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -606,13 +593,40 @@ public partial class ToolbarWindow : Window
     {
         SrcLangBox.ItemsSource  = LanguageData.OcrSourceLanguages;
         TgtLangBox.ItemsSource  = LanguageData.TargetLanguages;
-        ProviderBox.ItemsSource = LanguageData.CaptureProviders;
+        var settings = SettingsService.Instance.Current;
+        OverTranslate.Controls.ProviderPicker.Bind(ProviderBox, ProviderVisibility.MenuItems(settings, settings.Provider));
 
         SrcLangBox.SelectedValue  = LanguageData.GetValidOcrSourceCode(sourceLang);
         TgtLangBox.SelectedValue  = LanguageData.GetValidTargetCode(targetLang);
-        var settings = SettingsService.Instance.Current;
-        ProviderBox.SelectedValue = settings.Capture.GetProvider(settings.Provider);
+        ProviderBox.SelectedValue = settings.Provider;
         if (ProviderBox.SelectedValue == null) ProviderBox.SelectedIndex = 0;
+    }
+
+    /// <summary>
+    /// Puts the services the settings page now offers into the provider box, keeping the one it
+    /// has selected — hidden or not, see <see cref="ProviderVisibility.MenuItems(AppSettings, TranslationProvider)"/>.
+    /// </summary>
+    /// <remarks>
+    /// Re-selecting after the rebind is not the user choosing anything, so it is kept from reaching
+    /// <see cref="ProviderBox_SelectionChanged"/> and being saved as a choice.
+    /// </remarks>
+    private void RebuildProviderBox(object? sender, EventArgs e)
+    {
+        var settings = SettingsService.Instance.Current;
+        var selected = ProviderBox.SelectedValue as TranslationProvider? ?? settings.Provider;
+
+        _syncingProvider = true;
+        try
+        {
+            OverTranslate.Controls.ProviderPicker.Bind(ProviderBox, ProviderVisibility.MenuItems(settings, selected));
+            ProviderBox.SelectedValue = selected;
+            if (ProviderBox.SelectedValue == null) ProviderBox.SelectedIndex = 0;
+        }
+        finally
+        {
+            _syncingProvider = false;
+        }
+        SizeSelectorsToClosedLabels();
     }
 
     /// <summary>
@@ -630,16 +644,33 @@ public partial class ToolbarWindow : Window
     /// in, and it is the narrowest the box can be without clipping anything the user might pick. The
     /// list is unaffected — it opens as wide as its own contents, as it always did.</para>
     ///
-    /// <para>Run once, in the constructor: the toolbar lives for one capture session and the
-    /// interface language cannot change underneath it.</para>
+    /// <para>Run in the constructor, and again when the services on offer change: the toolbar lives
+    /// for one capture session and the interface language cannot change underneath it, but the
+    /// provider box measures only what it can show, and that can: the services on offer, plus a hidden
+    /// one only for as long as it is the selection (<see cref="OverTranslate.Controls.ProviderPicker.ShowableItems"/>).</para>
+    ///
+    /// <para>No wider than <see cref="MaxSelectorWidth"/>, whatever the longest entry: past that the
+    /// closed label ends in an ellipsis, and the list still opens to the full names. Without a ceiling
+    /// one long name — a language or service added later, or a longer translation of one — would
+    /// widen the bar for everyone using that interface language, whether or not they ever pick it.</para>
     /// </remarks>
+    /// <summary>
+    /// The widest any of the three pickers is allowed to be, in DIP.
+    /// </summary>
+    /// <remarks>
+    /// Measured against every interface language: 150 still fits the longest names people actually
+    /// pick — Traditional Chinese, Китайский (упрощ.), 自動（中・英・日） — and today shortens only
+    /// two, the English automatic source and the Russian name of the standard Google service.
+    /// </remarks>
+    internal const double MaxSelectorWidth = 150;
+
     private void SizeSelectorsToClosedLabels()
     {
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
         SrcLangBox.Width  = ClosedWidth(SrcLangBox, LanguageData.OcrSourceLanguages.Select(l => l.ShortName));
         TgtLangBox.Width  = ClosedWidth(TgtLangBox, LanguageData.TargetLanguages.Select(l => l.ShortName));
-        ProviderBox.Width = ClosedWidth(ProviderBox, LanguageData.CaptureProviders.Select(p => p.ShortName));
+        ProviderBox.Width = ClosedWidth(ProviderBox, OverTranslate.Controls.ProviderPicker.ShowableItems(ProviderBox).Select(p => p.ShortName));
 
         double ClosedWidth(System.Windows.Controls.ComboBox box, IEnumerable<string> labels)
         {
@@ -656,7 +687,7 @@ public partial class ToolbarWindow : Window
             // The label sits in ModernComboBox's ContentSite, inset 9 on the left and 28 on the
             // right to clear the arrow, inside a 1px border either side. The last pixel is for
             // rounding: half a pixel short is a whole character replaced by an ellipsis.
-            return Math.Ceiling(widest) + 9 + 28 + 2 + 1;
+            return Math.Min(Math.Ceiling(widest) + 9 + 28 + 2 + 1, MaxSelectorWidth);
         }
     }
 
@@ -672,6 +703,34 @@ public partial class ToolbarWindow : Window
         // 顯示範圍 only says where the boxes are drawn; with neither ticked there is nothing for it
         // to act on, so it is switched off rather than left to be chosen for no effect.
         DebugScopePanel.IsEnabled = debug.ShowGroupBoxes || debug.ShowLineBoxes;
+        RenderDebugAssist();
+    }
+
+    /// <summary>Unfolds or folds 偵錯輔助 and says, while it is folded, how many boxes are on.</summary>
+    private void RenderDebugAssist()
+    {
+        var expanded = SettingsService.Instance.Current.Capture.DebugAssistExpanded;
+        var debug = SettingsService.Instance.Current.OcrDebug;
+        var on = (debug.ShowGroupBoxes ? 1 : 0) + (debug.ShowLineBoxes ? 1 : 0);
+
+        _syncingDebug = true;
+        DebugAssistToggle.IsChecked = expanded;
+        _syncingDebug = false;
+
+        DebugAssistBody.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        DebugAssistChevron.RenderTransform = new System.Windows.Media.RotateTransform(expanded ? 180 : 0);
+        DebugAssistSummary.Text = !expanded && on > 0
+            ? LocalizationService.Format("S.Toolbar.DebugAssistOn", on)
+            : "";
+    }
+
+    private void DebugAssistToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingDebug) return;
+
+        SettingsService.Instance.Current.Capture.DebugAssistExpanded = DebugAssistToggle.IsChecked == true;
+        SettingsService.Instance.Save();
+        RenderDebugAssist();
     }
 
     private void DebugGroupsSwitch_Changed(object sender, RoutedEventArgs e)
@@ -689,9 +748,27 @@ public partial class ToolbarWindow : Window
         _syncingCapture = true;
         AutoTranslateSwitch.IsChecked = SettingsService.Instance.Current.AutoTranslateAfterSelection;
         SaveScreenshotSwitch.IsChecked = SettingsService.Instance.Current.SaveScreenshotToDisk;
+        CloseAfterCopySwitch.IsChecked = SettingsService.Instance.Current.Capture.CloseAfterCopy;
+        CopyOnCtrlCSwitch.IsChecked = SettingsService.Instance.Current.Capture.CopyOnCtrlC;
         ModelHintSwitch.IsChecked = SettingsService.Instance.Current.Capture.ShowModelHint;
+        FilterNumbersSwitch.IsChecked = SettingsService.Instance.Current.Capture.FilterNumbersAndAbbreviations;
         _syncingCapture = false;
     }
+
+    private void FilterNumbersSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingCapture) return;
+        var on = FilterNumbersSwitch.IsChecked == true;
+        SettingsService.Instance.UpdateCaptureOptions(filterNumbers: on);
+        FilterNumbersChanged?.Invoke(this, on);
+    }
+
+    /// <summary>
+    /// Keeps a press on the info mark from reaching the row around it: the mark only explains the
+    /// switch, and the card it opens on hover is what it is for.
+    /// </summary>
+    private void FilterNumbersInfo_PreviewMouseButton(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => e.Handled = true;
 
     // The footer follows through MangaModelOptions. This bar only: the realtime page ignores it.
     private void ModelHintSwitch_Changed(object sender, RoutedEventArgs e)
@@ -709,12 +786,26 @@ public partial class ToolbarWindow : Window
         if (!_syncingCapture) SettingsService.Instance.UpdateCaptureOptions(saveScreenshot: SaveScreenshotSwitch.IsChecked == true);
     }
 
+    private void CloseAfterCopySwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_syncingCapture) SettingsService.Instance.UpdateCaptureOptions(closeAfterCopy: CloseAfterCopySwitch.IsChecked == true);
+    }
+
+    // The key itself is put on and taken off by MainWindow, which hears the same change.
+    private void CopyOnCtrlCSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_syncingCapture) SettingsService.Instance.UpdateCaptureOptions(copyOnCtrlC: CopyOnCtrlCSwitch.IsChecked == true);
+    }
+
     private void MoreBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_ignoreMoreClick) { _ignoreMoreClick = false; return; }
         // Right edge under the button's right edge, so the menu comes out of what opened it.
         var buttonRight = MoreBtn.TranslatePoint(new System.Windows.Point(MoreBtn.ActualWidth, 0), BarSurface).X;
-        MorePopup.HorizontalOffset = Math.Max(0, buttonRight - MorePanel.Width);
+        // Measured rather than read off the markup: the panel is as wide as its longest line,
+        // which depends on the language.
+        MorePanel.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        MorePopup.HorizontalOffset = Math.Max(0, buttonRight - MorePanel.DesiredSize.Width);
         MorePopup.IsOpen = !MorePopup.IsOpen;
     }
 
@@ -728,6 +819,12 @@ public partial class ToolbarWindow : Window
     {
         SyncDebugSwitches(sender, e);
         SyncCaptureSwitches(sender, e);
+
+        // Again now that the panel is laid out in its own window: before the first opening its
+        // strings may not have resolved, and the measure in MoreBtn_Click would be short of them.
+        MorePanel.UpdateLayout();
+        var buttonRight = MoreBtn.TranslatePoint(new System.Windows.Point(MoreBtn.ActualWidth, 0), BarSurface).X;
+        MorePopup.HorizontalOffset = Math.Max(0, buttonRight - MorePanel.ActualWidth);
     }
 
     private void MorePopup_Closed(object? sender, EventArgs e)
@@ -752,13 +849,8 @@ public partial class ToolbarWindow : Window
         SettingsService.Instance.Save();
     }
 
-    private static void SaveProviderSelection(TranslationProvider provider)
-    {
-        var settings = SettingsService.Instance.Current;
-        settings.Capture.ImageProvider = provider == TranslationProvider.Youdao ? provider : null;
-        if (provider != TranslationProvider.Youdao) settings.Provider = provider;
-        SettingsService.Instance.Save();
-    }
+    private static void SaveProviderSelection(TranslationProvider provider) =>
+        SettingsService.Instance.UpdateProvider(provider);
 
     private void SaveTextDirectionSelection()
     {

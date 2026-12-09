@@ -5,9 +5,20 @@ using OverTranslate.Models;
 
 namespace OverTranslate.Services;
 
-/// <summary>Prepares Google2's connection and keeps it available between captures.</summary>
-internal sealed class GoogleConnectionKeepAlive(HttpClient http, Func<TranslationProvider> selectedProvider)
+/// <summary>Prepares Google Translate (Beta)'s connection and keeps it available between captures.</summary>
+internal sealed class GoogleConnectionKeepAlive(HttpClient http, Func<bool> isActive)
 {
+    internal GoogleConnectionKeepAlive(HttpClient http, Func<TranslationProvider> selectedProvider)
+        : this(http, () => IsWarmable(selectedProvider()))
+    {
+    }
+
+    internal static bool IsWarmable(TranslationProvider provider) =>
+        provider == TranslationProvider.GoogleChrome;
+
+    internal static bool IsWarmable(AppSettings settings) =>
+        IsWarmable(settings.Provider) || IsWarmable(settings.Realtime.Provider);
+
     // Below SocketsHttpHandler's one-minute idle timeout. A real request also prepares a new
     // connection after the pool's five-minute lifetime or a server-side close, unlike a TCP ping.
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(45);
@@ -37,7 +48,7 @@ internal sealed class GoogleConnectionKeepAlive(HttpClient http, Func<Translatio
     internal async Task TickAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (selectedProvider() is not (TranslationProvider.Google or TranslationProvider.GoogleChrome))
+        if (!isActive())
             return;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -51,7 +62,7 @@ internal sealed class GoogleConnectionKeepAlive(HttpClient http, Func<Translatio
             using var request = new HttpRequestMessage(HttpMethod.Head, Endpoint);
             using var response = await http.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-            Log.Debug("Google2 connection warmup: HTTP {Status}, {Elapsed} ms",
+            Log.Debug("GoogleChrome connection warmup: HTTP {Status}, {Elapsed} ms",
                 (int)response.StatusCode, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
@@ -61,7 +72,7 @@ internal sealed class GoogleConnectionKeepAlive(HttpClient http, Func<Translatio
 
             // A background probe is best effort. Offline/timeout failures neither affect a real
             // translation nor cause immediate retries or a switch to another provider.
-            Log.Debug("Google2 connection warmup failed: {Reason}", ex.GetType().Name);
+            Log.Debug("GoogleChrome connection warmup failed: {Reason}", ex.GetType().Name);
         }
     }
 }

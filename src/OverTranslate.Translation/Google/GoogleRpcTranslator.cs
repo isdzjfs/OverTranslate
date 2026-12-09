@@ -88,7 +88,7 @@ public sealed class GoogleRpcTranslator(HttpClient http) : BatchTranslator(http)
             // A call the server refused comes back with no data and an error code further along —
             // [13], INTERNAL, at random: one or two calls in a hundred, however many share the
             // envelope, one call alone included (measured 2026-09-27). It is left unanswered and
-            // reported as a failed request without resending any calls.
+            // asked again on its own rather than failing the texts that were answered.
             if (entry[2].ValueKind != JsonValueKind.String)
                 continue;
 

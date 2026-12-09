@@ -12,10 +12,12 @@ public static class CaptureTranslationFont
     /// has attractive Latin letters but no CJK glyphs can therefore still translate Chinese,
     /// Japanese and Korean without drawing missing-character boxes.
     /// </summary>
-    public static string SourceFor(string? selectedFamily, string? targetLanguage = null)
+    public static string SourceFor(string? selectedFamily, string? targetLanguage = null, string? uiLanguage = null)
     {
         var selected = NormalizeSelection(selectedFamily);
-        var fallback = targetLanguage is null ? DefaultFamilySource : TranslatedTextFont.FamilyList(targetLanguage);
+        var fallback = targetLanguage is null
+            ? DefaultFamilySource
+            : TranslatedTextFont.FamilyList(targetLanguage, uiLanguage);
         if (selected.Length == 0)
             return fallback;
 
@@ -24,7 +26,8 @@ public static class CaptureTranslationFont
             .Distinct(StringComparer.OrdinalIgnoreCase));
     }
 
-    public static MediaFontFamily Resolve(string? selectedFamily, string? targetLanguage = null) => new(SourceFor(selectedFamily, targetLanguage));
+    public static MediaFontFamily Resolve(string? selectedFamily, string? targetLanguage = null, string? uiLanguage = null) =>
+        new(SourceFor(selectedFamily, targetLanguage, uiLanguage));
 
     public static string NormalizeSelection(string? selectedFamily) => selectedFamily?.Trim() ?? "";
 }

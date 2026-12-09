@@ -42,19 +42,43 @@ public static class WgcCapability
     private static readonly Lazy<bool> DisplaySession = new(() =>
         IsApiPresent(() => ApiInformation.IsTypePresent(DisplaySessionType)));
 
+    private static readonly Lazy<bool> MinUpdateInterval = new(() =>
+        IsApiPresent(() => ApiInformation.IsPropertyPresent(SessionType, "MinUpdateInterval")));
+
     /// <summary>Capture at all: the 1903 API surface, and a system willing to serve it.</summary>
     /// <remarks>
     /// The version check is here as well as inside, and it is not redundant: it is what lets the
     /// platform analyser see that nothing newer than 1809 is reached on a system that only has 1809.
     /// </remarks>
     [SupportedOSPlatformGuard("windows10.0.18362.0")]
-    public static bool IsCaptureSupported => CaptureSupported.Value;
+    public static bool IsCaptureSupported => !_missingComponent && CaptureSupported.Value;
+
+    private static volatile bool _missingComponent;
+
+    /// <summary>
+    /// Records that capturing turned out to be impossible after all — the system said yes to
+    /// <c>IsSupported</c> and then had no class to create a capture item with. From then on this
+    /// process treats capture as unsupported, so 即時翻譯 says so up front instead of letting the
+    /// user press 開始翻譯 again and again.
+    /// </summary>
+    internal static void MarkComponentMissing() => _missingComponent = true;
+
+    /// <summary>Whether <see cref="MarkComponentMissing"/> has been called in this run.</summary>
+    public static bool IsComponentMissing => _missingComponent;
+
+    /// <summary>
+    /// The string key that says why 即時翻譯 cannot run here, for when neither mode is available:
+    /// a missing component is named as such, anything else gets the general sentence.
+    /// </summary>
+    public static string UnsupportedMessageKey =>
+        _missingComponent ? "S.Realtime.CaptureComponentMissing" : "S.Realtime.RealtimeUnsupported";
 
     /// <summary>
     /// Whether the yellow capture indicator around a captured window can be turned off. Present from
-    /// Windows 11 21H2 — and present is not permitted: doing it also needs
-    /// <c>GraphicsCaptureAccess.RequestAccessAsync(Borderless)</c>, which is granted against a
-    /// package identity that an unpackaged Velopack build does not have.
+    /// Windows 11 21H2; turning it off also needs <c>GraphicsCaptureAccess.RequestAccessAsync
+    /// (Borderless)</c>, which the documentation ties to a package identity this unpackaged build
+    /// does not have but which was measured to come back Allowed regardless — see
+    /// <see cref="WgcCaptureBorder"/>.
     /// </summary>
     public static bool CanRequestBorderless => BorderlessRequestable.Value;
 
@@ -79,6 +103,12 @@ public static class WgcCapability
     /// different times and under different stability promises.
     /// </summary>
     public static bool SupportsDisplaySession => DisplaySession.Value;
+
+    /// <summary>
+    /// Whether a capture session can be told not to deliver frames more often than a given interval
+    /// — Windows 11 24H2 and later. See <see cref="WgcFrameThread.LimitFrameRate"/>.
+    /// </summary>
+    public static bool SupportsMinUpdateInterval => MinUpdateInterval.Value;
 
     /// <summary>
     /// Whether 螢幕擷取 can work on this machine at all: a monitor capture that composes the screen
@@ -108,7 +138,7 @@ public static class WgcCapability
     public static string Describe() =>
         $"os={Environment.OSVersion.Version} capture={IsCaptureSupported} " +
         $"borderless={CanRequestBorderless} windowExclusion={SupportsWindowExclusion} " +
-        $"displaySession={SupportsDisplaySession}";
+        $"displaySession={SupportsDisplaySession} minUpdateInterval={SupportsMinUpdateInterval}";
 
     private static bool IsApiPresent(Func<bool> ask)
     {

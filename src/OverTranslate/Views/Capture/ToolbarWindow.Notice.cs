@@ -144,7 +144,8 @@ public partial class ToolbarWindow
     }
 
     /// <summary>
-    /// Has the screenshot button say that its copy landed, for a moment, in place of its name.
+    /// Has the screenshot button say that its copy landed, for a moment: a tick in place of the
+    /// camera, and 已複製 in the label card coming out of it.
     /// </summary>
     /// <remarks>
     /// On the button because that is where the reader is looking when it happens. The notice under
@@ -158,19 +159,19 @@ public partial class ToolbarWindow
         StopCopyShotFade();
         CopyShotCamera.Visibility = Visibility.Collapsed;
         CopyShotDoneMark.Visibility = Visibility.Visible;
-        CopyShotLabel.Visibility = Visibility.Hidden;
-        CopyShotDoneLabel.Visibility = Visibility.Visible;
 
         _copyShotTimer ??= NewOneShotTimer(ButtonFeedbackMs, RevertCopyShotButton);
         _copyShotTimer.Stop();
         _copyShotTimer.Start();
+
+        Labels.Flash(CopyShotBtn, OverTranslate.Services.LocalizationService.Get("S.Main.CopiedTitle"));
     }
 
-    /// <summary>Gives the screenshot button its own name back.</summary>
+    /// <summary>Gives the screenshot button its camera back.</summary>
     /// <remarks>
     /// Cross-faded rather than swapped: by now nobody is waiting on it, and a button that snaps
-    /// back on its own, with nothing pressed, reads as a flicker. Both pairs are in the same cells
-    /// and the label grid is already as wide as the longer word, so nothing moves while they blend.
+    /// back on its own, with nothing pressed, reads as a flicker. Both marks are in the same cell,
+    /// so nothing moves while they blend.
     /// </remarks>
     private void RevertCopyShotButton()
     {
@@ -179,8 +180,6 @@ public partial class ToolbarWindow
             StopCopyShotFade();
             CopyShotCamera.Visibility = Visibility.Visible;
             CopyShotDoneMark.Visibility = Visibility.Collapsed;
-            CopyShotLabel.Visibility = Visibility.Visible;
-            CopyShotDoneLabel.Visibility = Visibility.Hidden;
         }
 
         // Windows' "animation effects" setting: see FadeOutNotice.
@@ -191,7 +190,6 @@ public partial class ToolbarWindow
         }
 
         CopyShotCamera.Visibility = Visibility.Visible;
-        CopyShotLabel.Visibility = Visibility.Visible;
 
         var duration = TimeSpan.FromMilliseconds(CopyShotFadeMs);
         var ease = new QuadraticEase { EasingMode = EasingMode.EaseInOut };
@@ -203,15 +201,13 @@ public partial class ToolbarWindow
         fadeIn.Completed += (_, _) => { if (_copyShotFading) Settle(); };
 
         CopyShotDoneMark.BeginAnimation(OpacityProperty, fadeOut);
-        CopyShotDoneLabel.BeginAnimation(OpacityProperty, fadeOut);
         CopyShotCamera.BeginAnimation(OpacityProperty, fadeIn);
-        CopyShotLabel.BeginAnimation(OpacityProperty, fadeIn);
     }
 
     private void StopCopyShotFade()
     {
         _copyShotFading = false;
-        foreach (var element in new UIElement[] { CopyShotCamera, CopyShotDoneMark, CopyShotLabel, CopyShotDoneLabel })
+        foreach (var element in new UIElement[] { CopyShotCamera, CopyShotDoneMark })
         {
             element.BeginAnimation(OpacityProperty, null);
             element.Opacity = 1;
@@ -317,6 +313,10 @@ public partial class ToolbarWindow
     // Folds away like the timed close, rather than vanishing under the pointer that pressed it.
     private void NoticeCloseBtn_Click(object sender, RoutedEventArgs e) => FadeOutNotice();
 
+    // Segoe Fluent Icons, set on the button in XAML: Copy, and CheckMark for a copy that worked. The
+    // same pair 替換翻譯's hint uses, and like that one both are exactly centred on the button.
+    private const string NoticeCopyGlyph = "";
+
     /// <remarks>
     /// The clipboard belongs to whatever else is running, and any of it can hold the clipboard open
     /// long enough for this to fail — WPF already retries for about a second before throwing. Left
@@ -330,7 +330,7 @@ public partial class ToolbarWindow
         // Answered on the button itself: a second notice announcing the copy would replace this one
         // and lose the message just copied. On a failure the message is still there beside it,
         // which is where the reader gets it from instead.
-        NoticeCopyBtn.Content = copied ? "✓" : "⧉";
+        NoticeCopyBtn.Content = copied ? "" : NoticeCopyGlyph;
         NoticeCopyBtn.SetResourceReference(ForegroundProperty, copied ? "AppSuccess" : "AppError");
         NoticeCopyBtn.SetResourceReference(ToolTipProperty, copied ? "S.Toast.Copied" : "S.Toast.CopyFailed");
 
@@ -342,23 +342,21 @@ public partial class ToolbarWindow
     private void ResetNoticeCopyButton()
     {
         _noticeCopyTimer?.Stop();
-        NoticeCopyBtn.Content = "⧉";
+        NoticeCopyBtn.Content = NoticeCopyGlyph;
         NoticeCopyBtn.ClearValue(ForegroundProperty);
         NoticeCopyBtn.SetResourceReference(ToolTipProperty, "S.Toast.CopyMessage");
     }
 
     /// <remarks>
-    /// A throw does not settle whether the text was copied. SetText publishes it and then flushes
-    /// it so it outlives this process, and the flush is the half that fails most often — which
-    /// leaves the text on the clipboard, pasteable until OverTranslate exits. Telling the reader it
-    /// failed when their next paste would have worked is the worse of the two mistakes, so ask the
-    /// clipboard what actually happened rather than inferring it from the exception.
+    /// A throw from ClipboardWriter means nothing was written: it either opened the clipboard and
+    /// put the text in whole, or never got it open. So the answer is the exception's, with no need to
+    /// read the clipboard back.
     /// </remarks>
     private static bool TryCopy(string text)
     {
         try
         {
-            System.Windows.Clipboard.SetText(text);
+            OverTranslate.Services.ClipboardWriter.SetText(text);
 
             // Debug rather than Info: on its own a successful copy is not worth a line in everyone's
             // log, but without it a log cannot tell a copy that worked from a button that was never
@@ -369,26 +367,6 @@ public partial class ToolbarWindow
         catch (Exception ex)
         {
             Log.Warn(ex, "Could not copy the toolbar notice to the clipboard");
-        }
-
-        try
-        {
-            var landed = System.Windows.Clipboard.ContainsText()
-                && System.Windows.Clipboard.GetText() == text;
-
-            // Pairs with the warning above: it says the copy threw, this says whether the text got
-            // there anyway. Without both, that warning reads as a failure the user never saw.
-            Log.Debug(landed
-                ? "Toolbar notice was on the clipboard despite the failed copy"
-                : "Toolbar notice did not reach the clipboard");
-            return landed;
-        }
-        catch (Exception ex)
-        {
-            // Whatever holds the clipboard shut holds it shut both ways. Unreadable is not the same
-            // as absent, but from here the two are indistinguishable and the safe answer is the one
-            // that leaves the message on screen.
-            Log.Trace(ex, "Could not read the clipboard back after a failed copy");
             return false;
         }
     }

@@ -132,10 +132,20 @@ public class GroupingProfileContractTests
     /// </remarks>
     /// <para>The fourth arrived the same way: <see cref="GroupingProfile.RefuseSpeakerLineStarts"/>,
     /// measured on the chat-room captures, where the live panel path joined 11 pairs of separate
-    /// messages across five hand-marked images. It is content evidence rather than a threshold, and
-    /// only the live panel profile takes it.</para>
+    /// messages across five hand-marked images. It is content evidence rather than a threshold. The
+    /// live panel profile took it first; the screenshot general mode followed once the chat logs were
+    /// hand-marked as screenshots too.</para>
+    /// <para>The fifth, <see cref="GroupingProfile.TakesProseEvidence"/>, is not a new threshold: it
+    /// is the switch six prose rules and the ink measurement used to read off
+    /// <see cref="GroupingProfile.SolidLineAdvanceWhenWrapped"/>, given its own name so the leading
+    /// figure can move without switching them. Every profile holds the answer the old comparison
+    /// gave, which the test below pins.</para>
+    /// <para>The sixth, <see cref="GroupingProfile.RefuseLabelRuns"/>, arrived with the realtime
+    /// corpus's 226 same-row joins hand-marked: 103 were items of a bar strung into one string, and
+    /// refusing label runs takes 40 of them apart and none of the rest. The live panel profile takes
+    /// it alone, because the screenshot side has no such marking to measure it on.</para>
     [Fact]
-    public void TheProfile_CarriesFourFields_AndAFifthIsADesignChange()
+    public void TheProfile_CarriesSixFields_AndASeventhIsADesignChange()
     {
         var fields = typeof(GroupingProfile)
             .GetProperties(BindingFlags.Public | BindingFlags.Instance)
@@ -146,15 +156,45 @@ public class GroupingProfileContractTests
             [nameof(GroupingProfile.TightlySetMinTextSizeRatio),
              nameof(GroupingProfile.WaiveLengthTestWhenSetSolid),
              nameof(GroupingProfile.SolidLineAdvanceWhenWrapped),
-             nameof(GroupingProfile.RefuseSpeakerLineStarts)],
+             nameof(GroupingProfile.RefuseSpeakerLineStarts),
+             nameof(GroupingProfile.TakesProseEvidence),
+             nameof(GroupingProfile.RefuseLabelRuns)],
             fields);
     }
 
     [Fact]
-    public void OnlyTheRealtimeProfile_RefusesSpeakerLineStarts()
+    public void OnlyTheRealtimeProfile_RefusesLabelRuns()
+    {
+        Assert.True(GroupingProfile.Realtime.RefuseLabelRuns);
+        Assert.False(GroupingProfile.General.RefuseLabelRuns);
+        Assert.False(GroupingProfile.Interface.RefuseLabelRuns);
+        Assert.False(GroupingProfile.Vertical.RefuseLabelRuns);
+    }
+
+    /// <summary>
+    /// The prose rules run for exactly the profiles they ran for when the switch was read off the
+    /// leading figure: the ones that relax it.
+    /// </summary>
+    [Fact]
+    public void OnlyTheGeneralMode_TakesProseEvidence_AsTheLeadingFigureUsedToSay()
+    {
+        foreach (var profile in new[]
+                 {
+                     GroupingProfile.General, GroupingProfile.Interface,
+                     GroupingProfile.Realtime, GroupingProfile.Vertical,
+                 })
+            Assert.Equal(
+                profile.SolidLineAdvanceWhenWrapped > OcrTextBlockGrouper.SolidLineAdvance,
+                profile.TakesProseEvidence);
+
+        Assert.True(GroupingProfile.General.TakesProseEvidence);
+    }
+
+    [Fact]
+    public void TheRealtimeAndGeneralProfiles_RefuseSpeakerLineStarts()
     {
         Assert.True(GroupingProfile.Realtime.RefuseSpeakerLineStarts);
-        Assert.False(GroupingProfile.General.RefuseSpeakerLineStarts);
+        Assert.True(GroupingProfile.General.RefuseSpeakerLineStarts);
         Assert.False(GroupingProfile.Interface.RefuseSpeakerLineStarts);
         Assert.False(GroupingProfile.Vertical.RefuseSpeakerLineStarts);
     }

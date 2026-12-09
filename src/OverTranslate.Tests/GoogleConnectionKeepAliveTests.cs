@@ -8,14 +8,12 @@ namespace OverTranslate.Tests;
 
 public class GoogleConnectionKeepAliveTests
 {
-    [Theory]
-    [InlineData(TranslationProvider.Google)]
-    [InlineData(TranslationProvider.GoogleChrome)]
-    public async Task Warms_the_translation_host_without_text_or_credentials(TranslationProvider provider)
+    [Fact]
+    public async Task Warms_the_translation_host_without_text_or_credentials()
     {
         using var handler = new RecordingHandler();
         using var http = new HttpClient(handler);
-        var keepAlive = new GoogleConnectionKeepAlive(http, () => provider);
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => TranslationProvider.GoogleChrome);
 
         // A 404 is expected for HEAD and still leaves a reusable connection.
         await keepAlive.TickAsync(CancellationToken.None);
@@ -29,13 +27,16 @@ public class GoogleConnectionKeepAliveTests
     }
 
     [Theory]
-    [InlineData(TranslationProvider.Google2)] // The saved name Google2 is the separate RPC engine.
-    [InlineData(TranslationProvider.GoogleWeb)]
+    [InlineData(TranslationProvider.Google)]
+    [InlineData(TranslationProvider.Google2)]
     [InlineData(TranslationProvider.Bing)]
     [InlineData(TranslationProvider.Microsoft)]
     [InlineData(TranslationProvider.DeepL)]
     [InlineData(TranslationProvider.OpenAI)]
     [InlineData(TranslationProvider.Youdao)]
+    [InlineData(TranslationProvider.TranSmart)]
+    [InlineData(TranslationProvider.Yandex)]
+    [InlineData(TranslationProvider.LocalAI)]
     public async Task Other_selected_engines_do_not_send_google_probes(TranslationProvider provider)
     {
         using var handler = new RecordingHandler();
@@ -44,10 +45,33 @@ public class GoogleConnectionKeepAliveTests
         Assert.Empty(handler.Requests);
     }
 
+    [Theory]
+    [InlineData(TranslationProvider.GoogleChrome, TranslationProvider.Microsoft, true)]
+    [InlineData(TranslationProvider.Microsoft, TranslationProvider.GoogleChrome, true)]
+    [InlineData(TranslationProvider.GoogleChrome, TranslationProvider.GoogleChrome, true)]
+    [InlineData(TranslationProvider.Google, TranslationProvider.Microsoft, false)]
+    [InlineData(TranslationProvider.Microsoft, TranslationProvider.Google, false)]
+    public async Task Warms_when_either_standard_or_realtime_provider_is_GoogleChrome(
+        TranslationProvider standardProvider, TranslationProvider realtimeProvider, bool shouldProbe)
+    {
+        var settings = new AppSettings
+        {
+            Provider = standardProvider,
+            Realtime = new RealtimeSettings { Provider = realtimeProvider },
+        };
+        using var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => GoogleConnectionKeepAlive.IsWarmable(settings));
+
+        await keepAlive.TickAsync(CancellationToken.None);
+
+        Assert.Equal(shouldProbe ? 1 : 0, handler.Requests.Count);
+    }
+
     [Fact]
     public async Task Rechecks_provider_and_resumes_after_a_network_failure()
     {
-        var selected = TranslationProvider.Google;
+        var selected = TranslationProvider.GoogleChrome;
         using var handler = new RecordingHandler { FailNext = true };
         using var http = new HttpClient(handler);
         var keepAlive = new GoogleConnectionKeepAlive(http, () => selected);
@@ -68,7 +92,7 @@ public class GoogleConnectionKeepAliveTests
         using var handler = new BlockingHandler();
         using var http = new HttpClient(handler);
         using var cancel = new CancellationTokenSource();
-        var keepAlive = new GoogleConnectionKeepAlive(http, () => TranslationProvider.Google);
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => TranslationProvider.GoogleChrome);
 
         var run = keepAlive.RunAsync(cancel.Token);
         await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -84,7 +108,7 @@ public class GoogleConnectionKeepAliveTests
     {
         using var handler = new BlockingHandler();
         using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        var keepAlive = new GoogleConnectionKeepAlive(http, () => TranslationProvider.Google);
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => TranslationProvider.GoogleChrome);
 
         await keepAlive.TickAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(6));
 
@@ -97,7 +121,7 @@ public class GoogleConnectionKeepAliveTests
     {
         using var handler = new RecordingHandler();
         using var http = new HttpClient(handler);
-        await new GoogleConnectionKeepAlive(http, () => TranslationProvider.Google)
+        await new GoogleConnectionKeepAlive(http, () => TranslationProvider.GoogleChrome)
             .RunAsync(new CancellationToken(canceled: true));
         Assert.Empty(handler.Requests);
     }

@@ -39,6 +39,13 @@ public record LangItem(string Code, string NameKey, string English, bool StandsA
     public string SearchText => $"{Code} {Name} {English}";
 
     /// <summary>
+    /// The download this language needs before it can be read off the screen, or null for one the
+    /// installer already has. Only the source-language pickers look at it.
+    /// </summary>
+    public OverTranslate.Services.Ocr.OcrLanguagePack? Pack =>
+        OverTranslate.Services.Ocr.OcrLanguagePacks.ForCode(Code);
+
+    /// <summary>
     /// The label for the pickers, in whichever language the interface is currently in.
     /// </summary>
     /// <remarks>
@@ -92,6 +99,19 @@ public record ProviderItem(
     /// nothing at all.
     /// </remarks>
     public string ShortName => Display;
+
+    /// <summary>The small print beside the name in an open menu: which model 本機 AI 翻譯 is using.</summary>
+    public string? Detail => Provider == TranslationProvider.LocalAI ? Services.AppServices.LocalAi.ActiveModel?.ShortName : null;
+
+    /// <summary>
+    /// True for the one entry a menu holds only because it is that menu's selection while hidden.
+    /// </summary>
+    /// <remarks>
+    /// The closed picker can only show what is in its list, so the entry stays there — but the open
+    /// list leaves it out, and once the selection moves off it there is no way back to it
+    /// (<see cref="Controls.ProviderPicker"/>). Set by <see cref="ProviderVisibility.MenuItems(IEnumerable{string}?, TranslationProvider)"/>.
+    /// </remarks>
+    public bool IsHiddenSelection { get; init; }
 }
 
 public static class LanguageData
@@ -122,6 +142,7 @@ public static class LanguageData
         new("EL",      "S.Lang.Greek",              "Greek"),
         new("ES",      "S.Lang.Spanish",            "Spanish"),
         new("ET",      "S.Lang.Estonian",           "Estonian"),
+        new("FA",      "S.Lang.Persian",            "Persian"),
         new("FI",      "S.Lang.Finnish",            "Finnish"),
         new("FR",      "S.Lang.French",             "French"),
         new("HU",      "S.Lang.Hungarian",          "Hungarian"),
@@ -140,47 +161,62 @@ public static class LanguageData
         new("SV",      "S.Lang.Swedish",            "Swedish"),
         new("TR",      "S.Lang.Turkish",            "Turkish"),
         new("UK",      "S.Lang.Ukrainian",          "Ukrainian"),
+        new("VI",      "S.Lang.Vietnamese",         "Vietnamese"),
     ];
 
     public static readonly List<LangItem> OcrSourceLanguages =
     [
-        new(AutomaticSourceLanguage, "S.Lang.AutomaticOcr",       "Automatic (ZH/EN/JA/RU)", StandsAlone: true),
+        new(AutomaticSourceLanguage, "S.Lang.AutomaticOcr",       "Automatic (ZH/EN/JA)", StandsAlone: true),
         new("EN",      "S.Lang.English",            "English"),
         new("JA",      "S.Lang.Japanese",           "Japanese"),
         new("KO",      "S.Lang.Korean",             "Korean"),
         new("ZH-HANT", "S.Lang.TraditionalChinese", "Traditional Chinese"),
         new("ZH",      "S.Lang.SimplifiedChinese",  "Simplified Chinese"),
-        new("RU",      "S.Lang.Russian",            "Russian"),
+
+        // Read by the built-in model, which carries their accented letters; picking one keeps them
+        // rather than folding them away. See OcrLanguageRouter.KeepsLatinDiacritics.
+        new("DE",      "S.Lang.German",             "German"),
+        new("ES",      "S.Lang.Spanish",            "Spanish"),
+        new("FR",      "S.Lang.French",             "French"),
+        new("IT",      "S.Lang.Italian",            "Italian"),
+        new("PT",      "S.Lang.Portuguese",         "Portuguese"),
+
+        // Language packs, Korean above included: listed like any other, and asked about when picked.
+        // See OcrSourcePicker.
+        new("RU",     "S.Lang.Russian",            "Russian"),
+        new("UK",      "S.Lang.Ukrainian",          "Ukrainian"),
     ];
 
     public static readonly List<ProviderItem> Providers =
     [
-        new(TranslationProvider.Google,    "S.Provider.Google",    false, "S.Provider.GoogleHint"),
-        new(TranslationProvider.GoogleWeb, "S.Provider.GoogleWeb", false),
-        new(TranslationProvider.Google2,   "S.Provider.Google2",   false, "S.Provider.Google2Hint"),
+        new(TranslationProvider.Google,    "S.Provider.Google",    false),
+        new(TranslationProvider.GoogleChrome, "S.Provider.GoogleChrome", false, "S.Provider.GoogleChromeHint"),
         new(TranslationProvider.Bing,      "S.Provider.Bing",      false),
         new(TranslationProvider.Microsoft, "S.Provider.Microsoft", false),
+        new(TranslationProvider.Youdao,    "S.Provider.Youdao",    false),
+        new(TranslationProvider.TranSmart, "S.Provider.TranSmart", false),
+        new(TranslationProvider.Yandex,    "S.Provider.Yandex",    false),
         new(TranslationProvider.DeepL,     "S.Provider.DeepL",     true,  "S.Provider.DeepLHint"),
+        new(TranslationProvider.LocalAI,   "S.Provider.LocalAI",   false, "S.Provider.LocalAIHint"),
         new(TranslationProvider.OpenAI,    "S.Provider.OpenAI",    false, "S.Provider.OpenAIHint"),
     ];
 
-    // Youdao accepts images, so text-only and realtime pickers keep using Providers.
-    public static readonly List<ProviderItem> CaptureProviders =
-    [
-        .. Providers,
-        new(TranslationProvider.Youdao, "S.Provider.Youdao", false),
-    ];
-
-    /// <summary>Accept upstream's Beta name without changing this fork's saved endpoints.</summary>
+    /// <summary>The option a saved choice stands for today.</summary>
+    /// <remarks>
+    /// 「Google 翻譯 (Web)」 and 「Google 翻譯 (RPC)」 were two options for what is one translator —
+    /// thirteen of fourteen test sentences came back word for word the same — so they became one,
+    /// 「(標準)」, with each backing the other up. Someone who had picked RPC gets the translations
+    /// they are used to, which is why this is not a reset to the default.
+    /// </remarks>
     public static TranslationProvider CurrentProvider(TranslationProvider provider) =>
-        provider == TranslationProvider.GoogleChrome ? TranslationProvider.Google : provider;
+        provider == TranslationProvider.Google2 ? TranslationProvider.Google : provider;
 
     /// <summary>
     /// Display name of a provider as shown in the selectors, for use in user-facing messages.
     /// Falls back to the enum name so a newly added provider never shows an empty label.
     /// </summary>
     public static string GetProviderDisplay(TranslationProvider provider) =>
-        CaptureProviders.FirstOrDefault(p => p.Provider == provider)?.Display ?? provider.ToString();
+        Providers.FirstOrDefault(p => p.Provider == provider)?.Display ?? provider.ToString();
 
     public static readonly List<LangItem> TargetLanguages =
     [
@@ -196,6 +232,7 @@ public static class LanguageData
         new("EL",      "S.Lang.Greek",              "Greek"),
         new("ES",      "S.Lang.Spanish",            "Spanish"),
         new("ET",      "S.Lang.Estonian",           "Estonian"),
+        new("FA",      "S.Lang.Persian",            "Persian"),
         new("FI",      "S.Lang.Finnish",            "Finnish"),
         new("FR",      "S.Lang.French",             "French"),
         new("HU",      "S.Lang.Hungarian",          "Hungarian"),
@@ -214,6 +251,7 @@ public static class LanguageData
         new("SV",      "S.Lang.Swedish",            "Swedish"),
         new("TR",      "S.Lang.Turkish",            "Turkish"),
         new("UK",      "S.Lang.Ukrainian",          "Ukrainian"),
+        new("VI",      "S.Lang.Vietnamese",         "Vietnamese"),
     ];
 
     public static string? MapTargetToSourceCode(string targetCode)
@@ -273,7 +311,9 @@ public static class LanguageData
 
         var match = OcrSourceLanguages.FirstOrDefault(l =>
             l.Code.Equals(sourceCode, StringComparison.OrdinalIgnoreCase));
-        return match?.Code ?? DefaultOcrSourceLanguage;
+
+        // A remembered language whose pack has since been deleted is not one that can be read.
+        return match is { Pack: not { IsReady: false } } ? match.Code : DefaultOcrSourceLanguage;
     }
 
     /// <summary>
@@ -323,12 +363,12 @@ public static class LanguageData
     /// <remarks>
     /// Some translation-only models are trained with the language named as "Japanese (ja)" — the tag
     /// is not decoration beside the name there, it is the part the model was trained to key on. The
-    /// built-in prompts no longer ask for one, but <c>{source_code}</c> and <c>{target_code}</c> are
-    /// still offered to templates users write — see
+    /// built-in instruction does not ask for one, but <c>{source_code}</c> and <c>{target_code}</c>
+    /// are still filled in where old prompts carried into a setting use them — see
     /// <see cref="Services.Providers.OpenAiCompatibleProvider.SourceCodePlaceholder"/>.
     ///
     /// Returns empty for 自動, which has no language to name: a template that names the source while
-    /// the source is 自動 gets "any language" there, and a tag would be inventing one.
+    /// the source is 自動 gets nothing there, its name or its tag, and a tag would be inventing one.
     /// </remarks>
     public static string GetModelLanguageTag(string? code)
     {
@@ -358,8 +398,8 @@ public static class LanguageData
     /// </summary>
     /// <param name="inEnglish">
     /// Names it in English regardless of the interface language, for a caller whose sentence is in
-    /// English while the interface is not — the built-in prompt templates, which ship in three
-    /// wordings for five interface languages and must not end up naming a language in a sixth.
+    /// English while the interface is not — the built-in prompt templates, whose English wording
+    /// serves several interface languages and must not name a language in a different one.
     /// </param>
     public static string GetSourceDisplayName(string? code, bool inEnglish = false) =>
         NameIn(OcrSourceLanguages, code, inEnglish);

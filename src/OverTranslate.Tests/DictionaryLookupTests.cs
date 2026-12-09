@@ -1,4 +1,3 @@
-using System.Net.Http;
 using System.Xml.Linq;
 using OverTranslate.Models;
 using OverTranslate.Services;
@@ -9,20 +8,28 @@ namespace OverTranslate.Tests;
 public class DictionaryLookupTests
 {
     [Theory]
-    [InlineData(TranslationProvider.Google, "EN-US", "")]
-    [InlineData(TranslationProvider.GoogleWeb, "EN-US", "GoogleWeb:EN-US:False")]
+    [InlineData(TranslationProvider.Google, "EN-US", "Google:EN-US:False")]
+    [InlineData(TranslationProvider.Google2, "EN-US", "Google:EN-US:False")]
     [InlineData(TranslationProvider.GoogleChrome, "EN-US", "")]
-    [InlineData(TranslationProvider.Google2, "EN-US", "")]
     [InlineData(TranslationProvider.Microsoft, "EN-US", "Microsoft:EN-US:False")]
     [InlineData(TranslationProvider.Bing, "EN-US", "Bing:EN-US:False")]
+    [InlineData(TranslationProvider.Youdao, "EN-US", "Youdao:EN-US:False")]
+    [InlineData(TranslationProvider.TranSmart, "EN-US", "")]
+    [InlineData(TranslationProvider.Yandex, "EN-US", "")]
     [InlineData(TranslationProvider.DeepL, "EN-US", "")]
-    [InlineData(TranslationProvider.Google, "ZH-HANT", "")]
-    [InlineData(TranslationProvider.GoogleWeb, "ZH-HANT", "GoogleWeb:ZH-HANT:False")]
-    [InlineData(TranslationProvider.Google2, "ZH-HANT", "")]
+    [InlineData(TranslationProvider.OpenAI, "EN-US", "")]
+    [InlineData(TranslationProvider.LocalAI, "EN-US", "")]
+    [InlineData(TranslationProvider.Google, "ZH-HANT", "Google:ZH-HANT:False")]
+    [InlineData(TranslationProvider.Google2, "ZH-HANT", "Google:ZH-HANT:False")]
+    [InlineData(TranslationProvider.GoogleChrome, "ZH-HANT", "")]
     [InlineData(TranslationProvider.Microsoft, "ZH-HANT", "Microsoft:ZH-HANS:True")]
     [InlineData(TranslationProvider.Bing, "ZH-HANT", "Bing:ZH-HANS:True")]
+    [InlineData(TranslationProvider.Youdao, "ZH-HANT", "Youdao:ZH-HANT:False")]
+    [InlineData(TranslationProvider.TranSmart, "ZH-HANT", "")]
+    [InlineData(TranslationProvider.Yandex, "ZH-HANT", "")]
     [InlineData(TranslationProvider.DeepL, "ZH-HANT", "")]
     [InlineData(TranslationProvider.OpenAI, "ZH-HANT", "")]
+    [InlineData(TranslationProvider.LocalAI, "ZH-HANT", "")]
     public void Dictionary_lookup_uses_only_the_selected_provider(
         TranslationProvider provider, string targetLanguage, string expected)
     {
@@ -33,14 +40,18 @@ public class DictionaryLookupTests
     }
 
     [Theory]
+    [InlineData(TranslationProvider.Google)]
+    [InlineData(TranslationProvider.Google2)]
     [InlineData(TranslationProvider.Microsoft)]
     [InlineData(TranslationProvider.Bing)]
+    [InlineData(TranslationProvider.Youdao)]
     public void Traditional_Chinese_source_is_simplified_only_for_Microsoft_and_Bing(
         TranslationProvider provider)
     {
         var step = Assert.IsType<DictionaryLookupStep>(
             DictionaryLookupPlan.Build(provider, "ZH-HANT", "EN-US"));
-        var requiresSimplifiedSource = provider is TranslationProvider.Microsoft or TranslationProvider.Bing;
+        var requiresSimplifiedSource =
+            step.Provider is TranslationProvider.Microsoft or TranslationProvider.Bing;
         Assert.Equal(requiresSimplifiedSource ? "ZH-HANS" : "ZH-HANT", step.SourceLanguage);
         Assert.Equal(requiresSimplifiedSource, step.ConvertSourceToSimplified);
         Assert.Equal(requiresSimplifiedSource, step.ConvertToTraditional);
@@ -49,13 +60,20 @@ public class DictionaryLookupTests
     [Fact]
     public void Traditional_Chinese_source_and_target_conversions_are_independent()
     {
-        var step = Assert.IsType<DictionaryLookupStep>(DictionaryLookupPlan.Build(
+        var microsoft = Assert.IsType<DictionaryLookupStep>(DictionaryLookupPlan.Build(
             TranslationProvider.Microsoft, "ZH-HANT", "ZH-HANT"));
+        var google = Assert.IsType<DictionaryLookupStep>(DictionaryLookupPlan.Build(
+            TranslationProvider.Google, "ZH-HANT", "ZH-HANT"));
 
-        Assert.Equal("ZH-HANS", step.SourceLanguage);
-        Assert.Equal("ZH-HANS", step.TargetLanguage);
-        Assert.True(step.ConvertSourceToSimplified);
-        Assert.True(step.ConvertToTraditional);
+        Assert.Equal("ZH-HANS", microsoft.SourceLanguage);
+        Assert.Equal("ZH-HANS", microsoft.TargetLanguage);
+        Assert.True(microsoft.ConvertSourceToSimplified);
+        Assert.True(microsoft.ConvertToTraditional);
+
+        Assert.Equal("ZH-HANT", google.SourceLanguage);
+        Assert.Equal("ZH-HANT", google.TargetLanguage);
+        Assert.False(google.ConvertSourceToSimplified);
+        Assert.False(google.ConvertToTraditional);
     }
 
     [Fact]
@@ -205,8 +223,6 @@ public class DictionaryLookupTests
             Views.Translation.TranslationPage.CalculateDictionaryMaxHeight(availableHeight));
     }
 
-
-
     [Theory]
     [InlineData("charge")]
     [InlineData("credit card")]
@@ -235,13 +251,13 @@ public class DictionaryLookupTests
         Assert.False(DictionaryLookupEligibility.IsEligible(text));
     }
 
-    // Engines without a dictionary leave the optional panel empty, without another service.
+    // Engines without their own dictionary leave the optional panel empty, without calling another service.
     [Theory]
     [InlineData("EN-US")]
     [InlineData("ZH-HANT")]
     public void Lookups_only_go_to_engines_that_have_a_dictionary(string target)
     {
-        TranslationProvider[] withDictionary = [TranslationProvider.GoogleWeb, TranslationProvider.Bing, TranslationProvider.Microsoft];
+        TranslationProvider[] withDictionary = [TranslationProvider.Google, TranslationProvider.Bing, TranslationProvider.Microsoft, TranslationProvider.Youdao];
 
         foreach (var chosen in Enum.GetValues<TranslationProvider>())
         {
@@ -249,7 +265,7 @@ public class DictionaryLookupTests
             if (step is not null)
             {
                 Assert.Contains(step.Provider, withDictionary);
-                Assert.Equal(chosen, step.Provider);
+                Assert.Equal(LanguageData.CurrentProvider(chosen), step.Provider);
             }
         }
     }
