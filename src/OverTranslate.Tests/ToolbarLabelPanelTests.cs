@@ -1,9 +1,13 @@
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using OverTranslate.Controls;
 using Xunit;
+using Brushes = System.Windows.Media.Brushes;
+using Button = System.Windows.Controls.Button;
+using Point = System.Windows.Point;
 using Size = System.Windows.Size;
 
 namespace OverTranslate.Tests;
@@ -142,6 +146,87 @@ public class ToolbarLabelPanelTests
 
             Assert.Equal(Box(panel, card).Top + 1, Box(panel, arrow).Bottom, 3);
             Assert.Same(Transform.Identity, arrow.RenderTransform);
+        });
+    }
+
+    [Fact]
+    public void Popup_anchors_top_left_so_MenuDropAlignment_cannot_shift_the_arrow_off_its_button()
+    {
+        // PlacementMode.Relative flips to top-right alignment when Windows sets
+        // SystemParameters.MenuDropAlignment = true (right-handed / tablet systems), throwing the
+        // popup far left of the hovered button. Custom placement keeps the popup anchored top-left
+        // regardless of MenuDropAlignment.
+        OnUiThread(() =>
+        {
+            var labels = new ToolbarLabel();
+            Assert.Equal(PlacementMode.Custom, labels.Placement);
+            Assert.NotNull(labels.CustomPopupPlacementCallback);
+
+            var button = new Button
+            {
+                Width = 30,
+                Height = 30,
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+                Margin = new Thickness(0, 8, 8, 8),
+            };
+            var bar = new Grid { Width = BarWidth, Height = 46 };
+            bar.Children.Add(button);
+            bar.Children.Add(labels);
+
+            var wa = System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea;
+            var window = new Window
+            {
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
+                Opacity = 0,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                Width = BarWidth,
+                Height = 46,
+                Content = bar,
+            };
+
+            labels.Attach(window, bar);
+            labels.Add(button, () => "结束截图翻译");
+
+            try
+            {
+                window.Show();
+                var source = PresentationSource.FromVisual(window);
+                double scale = source?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
+
+                // Test near the middle and towards the right half of the screen: with
+                // MenuDropAlignment = true, PlacementMode.Relative pins the popup to the screen's
+                // left edge in the first case and shifts it a full popup width left in the second.
+                double[] screenXs =
+                [
+                    wa.Left / scale + Math.Max(0, (wa.Width / scale - BarWidth) / 2),
+                    wa.Left / scale + Math.Max(0, wa.Width / scale - BarWidth - 40),
+                ];
+
+                foreach (double x in screenXs)
+                {
+                    window.Left = x;
+                    window.Top = wa.Top / scale + 200;
+                    window.UpdateLayout();
+
+                    labels.Flash(button, "结束截图翻译");
+                    var panel = (ToolbarLabelPanel)labels.Child;
+                    panel.UpdateLayout();
+
+                    var arrow = (FrameworkElement)panel.Children[1];
+                    double buttonCenterX = button.PointToScreen(new Point(button.ActualWidth / 2, 0)).X;
+                    double arrowCenterX = arrow.PointToScreen(new Point(arrow.ActualWidth / 2, 0)).X;
+
+                    Assert.InRange(Math.Abs(arrowCenterX - buttonCenterX), 0, 2.0);
+                    labels.Hide();
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
         });
     }
 

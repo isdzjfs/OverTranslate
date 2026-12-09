@@ -66,6 +66,14 @@ public partial class ToolbarLabel : Popup
     public ToolbarLabel()
     {
         InitializeComponent();
+        // PlacementMode.Relative honours SystemParameters.MenuDropAlignment: when Windows uses
+        // right-handed menu drop alignment (common on touch/pen systems), WPF aligns the popup's
+        // top-right corner to the bar's top-left + HorizontalOffset, shifting the label far to the
+        // left of its button or pinning it to the left edge of the screen. PlacementMode.Custom
+        // always anchors top-left to top-left + (HorizontalOffset, VerticalOffset) regardless of
+        // MenuDropAlignment, while preserving target DPI and LayoutTransform scaling of the offsets.
+        CustomPopupPlacementCallback = (_, _, _) =>
+            [new CustomPopupPlacement(new System.Windows.Point(0, 0), PopupPrimaryAxis.None)];
     }
 
     /// <summary>
