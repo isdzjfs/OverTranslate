@@ -174,8 +174,8 @@ internal static unsafe class Inpaint
                                 }
                                 gx = -gx;
                                 float dir = rx * gx + ry * gy;
-                                if (Math.Abs(dir) <= 0.01) dir = 0.000001f;
-                                else dir = MathF.Abs((rx * gx + ry * gy) / MathF.Sqrt(rlen * (gx * gx + gy * gy)));
+                                if (MathF.Abs(dir) <= 0.01f) dir = 0.000001f;
+                                else dir = MathF.Abs(dir / MathF.Sqrt(rlen * (gx * gx + gy * gy)));
                                 float w = dst * dir;
                                 Ia[color] += w * (float)rowK[(l - 1) * 3 + color];
                                 s[color] += w;
@@ -218,8 +218,8 @@ internal static unsafe class Inpaint
                     else gy = left ? Abs(c0 - prev) * 2.0f : 0;
                     gx = -gx;
                     float dir = rx * gx + ry * gy;
-                    if (Math.Abs(dir) <= 0.01) dir = 0.000001f;
-                    else dir = MathF.Abs((rx * gx + ry * gy) / MathF.Sqrt(rlen * (gx * gx + gy * gy)));
+                    if (MathF.Abs(dir) <= 0.01f) dir = 0.000001f;
+                    else dir = MathF.Abs(dir / MathF.Sqrt(rlen * (gx * gx + gy * gy)));
                     float w = dst * dir;
                     Ia[color] += w * (float)c0;
                     s[color] += w;
@@ -274,7 +274,12 @@ internal static unsafe class Inpaint
         public float[] Length { get; }
         public float[] Weight { get; }
 
-        public static Neighbourhood For(int range) => Volatile.Read(ref Cache[range]) ?? (Cache[range] = new Neighbourhood(range));
+        public static Neighbourhood For(int range)
+        {
+            if (Volatile.Read(ref Cache[range]) is { } existing) return existing;
+            var created = new Neighbourhood(range);
+            return Interlocked.CompareExchange(ref Cache[range], created, null) ?? created;
+        }
     }
 
     /// <summary>A min-heap on (arrival time, insertion order): the same total order as upstream's priority queue.</summary>

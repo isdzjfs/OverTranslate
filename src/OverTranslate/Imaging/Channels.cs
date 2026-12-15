@@ -46,18 +46,72 @@ internal static unsafe class Channels
     public static ImageBuffer PadReplicate(ImageBuffer source, int top, int bottom, int left, int right)
     {
         if (source.IsEmpty) throw new ArgumentException("Nothing to replicate.");
-        var target = ImageBuffer.Uninitialized(source.Width + left + right, source.Height + top + bottom, source.Type);
-        int size = source.Type.PixelSize(), width = target.Width;
-        for (int y = 0; y < target.Height; y++)
+        ArgumentOutOfRangeException.ThrowIfNegative(top);
+        ArgumentOutOfRangeException.ThrowIfNegative(bottom);
+        ArgumentOutOfRangeException.ThrowIfNegative(left);
+        ArgumentOutOfRangeException.ThrowIfNegative(right);
+
+        if (top == 0 && bottom == 0 && left == 0 && right == 0)
+            return source.Clone();
+
+        int srcWidth = source.Width, srcHeight = source.Height;
+        int size = source.Type.PixelSize();
+        var target = ImageBuffer.Uninitialized(srcWidth + left + right, srcHeight + top + bottom, source.Type);
+        int srcRowBytes = source.RowBytes, targetRowBytes = target.RowBytes;
+        long leftBytes = (long)left * size;
+        long rightOffset = (long)(left + srcWidth) * size;
+        long lastPixelOffset = (long)(srcWidth - 1) * size;
+
+        for (int sy = 0; sy < srcHeight; sy++)
         {
-            byte* from = source.Row(Math.Clamp(y - top, 0, source.Height - 1)), to = target.Row(y);
-            for (int x = 0; x < width; x++)
-            {
-                int sx = Math.Clamp(x - left, 0, source.Width - 1);
-                Buffer.MemoryCopy(from + sx * size, to + x * size, size, size);
-            }
+            byte* from = source.Row(sy);
+            byte* to = target.Row(top + sy);
+            if (left > 0) FillPixel(to, from, left, size);
+            Buffer.MemoryCopy(from, to + leftBytes, srcRowBytes, srcRowBytes);
+            if (right > 0) FillPixel(to + rightOffset, from + lastPixelOffset, right, size);
         }
+
+        if (top > 0)
+        {
+            byte* firstRow = target.Row(top);
+            for (int y = 0; y < top; y++)
+                Buffer.MemoryCopy(firstRow, target.Row(y), targetRowBytes, targetRowBytes);
+        }
+
+        if (bottom > 0)
+        {
+            byte* lastRow = target.Row(top + srcHeight - 1);
+            for (int y = top + srcHeight; y < target.Height; y++)
+                Buffer.MemoryCopy(lastRow, target.Row(y), targetRowBytes, targetRowBytes);
+        }
+
         return target;
+    }
+
+    private static void FillPixel(byte* dst, byte* pixel, int count, int size)
+    {
+        switch (size)
+        {
+            case 1:
+                new Span<byte>(dst, count).Fill(*pixel);
+                break;
+            case 3:
+                byte b = pixel[0], g = pixel[1], r = pixel[2];
+                for (int i = 0; i < count; i++, dst += 3)
+                {
+                    dst[0] = b;
+                    dst[1] = g;
+                    dst[2] = r;
+                }
+                break;
+            case 4:
+                new Span<uint>(dst, count).Fill(*(uint*)pixel);
+                break;
+            default:
+                for (int i = 0; i < count; i++)
+                    Buffer.MemoryCopy(pixel, dst + (long)i * size, size, size);
+                break;
+        }
     }
 
     /// <summary>The <paramref name="area"/> of <paramref name="source"/> as an isolated copy.</summary>

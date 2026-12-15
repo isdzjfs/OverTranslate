@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Media;
@@ -132,9 +134,12 @@ internal sealed class CaptureBubbleBackdrop
     private const double SharpFlatShare = 0.45;
     private const double SoftFlatShare = 0.85;
 
+    private const int MaxCachedPlates = 512;
+
     private readonly byte[] _bgr;
     private readonly int _width;
     private readonly int _height;
+    private readonly ConcurrentDictionary<PlateCacheKey, CaptureBubblePlate?> _plateCache = new();
 
     private CaptureBubbleBackdrop(byte[] bgr, int width, int height)
     {
@@ -142,6 +147,8 @@ internal sealed class CaptureBubbleBackdrop
         _width = width;
         _height = height;
     }
+
+    internal int CachedPlateCount => _plateCache.Count;
 
     /// <summary>
     /// How far outside the bubble its plate reaches, in captured pixels. The ramp has to live
@@ -162,13 +169,38 @@ internal sealed class CaptureBubbleBackdrop
 
         try
         {
-            using var repaired = RealtimeCpuBackground.Repair(frame, blocks, token);
-            return FromRepaired(repaired);
+            // Direct ImageBuffer pipeline: copy once out of the bitmap, skip grain synthesis
+            // (which Plate's GaussianBlur immediately erases), and export straight to _bgr with
+            // zero Bitmap.Clone round-trips.
+            var bgr = RealtimeCpuBackground.RepairToBgr(frame, blocks, token, addGrain: false);
+            return new CaptureBubbleBackdrop(bgr, frame.Width, frame.Height);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception)
         {
             // Never the reason a translation fails to appear: the flat colour is still a bubble.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Repairs a shared immutable <see cref="CapturedFramePixels"/> snapshot without touching
+    /// GDI+ <see cref="Bitmap.LockBits"/>, allowing colour sampling and backdrop repair to run
+    /// concurrently on the same captured frame.
+    /// </summary>
+    public static CaptureBubbleBackdrop? Create(
+        CapturedFramePixels frame, IReadOnlyList<TranslatedBlock> blocks, CancellationToken token = default)
+    {
+        if (frame is null || frame.IsEmpty || blocks.Count == 0) return null;
+
+        try
+        {
+            var bgr = RealtimeCpuBackground.RepairToBgr(frame, blocks, token, addGrain: false);
+            return new CaptureBubbleBackdrop(bgr, frame.Width, frame.Height);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception)
+        {
             return null;
         }
     }
@@ -299,21 +331,45 @@ internal sealed class CaptureBubbleBackdrop
         int right = rect.Right - margin, bottom = rect.Bottom - margin;
         if (right - left < 2 || bottom - top < 2) return 1;
 
-        var counts = new Dictionary<int, int>();
-        int total = 0;
-        int step = Math.Max(1, (int)Math.Ceiling(Math.Sqrt((double)(right - left) * (bottom - top) / 4096)));
-        for (int y = top; y < bottom; y += step)
+        const int bucketCount = 16 * 16 * 16;
+        var counts = ArrayPool<int>.Shared.Rent(bucketCount);
+        try
         {
-            for (int x = left; x < right; x += step)
+            counts.AsSpan(0, bucketCount).Clear();
+            int total = 0;
+            int step = Math.Max(1, (int)Math.Ceiling(Math.Sqrt((double)(right - left) * (bottom - top) / 4096)));
+            for (int y = top; y < bottom; y += step)
             {
-                int i = (y * _width + x) * 3;
-                int key = ((_bgr[i + 2] >> 4) << 8) | ((_bgr[i + 1] >> 4) << 4) | (_bgr[i] >> 4);
-                counts[key] = counts.GetValueOrDefault(key) + 1;
-                total++;
+                for (int x = left; x < right; x += step)
+                {
+                    int i = (y * _width + x) * 3;
+                    int key = ((_bgr[i + 2] >> 4) << 8) | ((_bgr[i + 1] >> 4) << 4) | (_bgr[i] >> 4);
+                    counts[key]++;
+                    total++;
+                }
             }
-        }
 
-        return total == 0 ? 1 : counts.Values.OrderByDescending(count => count).Take(2).Sum() / (double)total;
+            if (total == 0) return 1;
+            int first = 0, second = 0;
+            for (int k = 0; k < bucketCount; k++)
+            {
+                int c = counts[k];
+                if (c > first)
+                {
+                    second = first;
+                    first = c;
+                }
+                else if (c > second)
+                {
+                    second = c;
+                }
+            }
+            return (first + second) / (double)total;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(counts);
+        }
     }
 
     /// <summary>
@@ -347,10 +403,18 @@ internal sealed class CaptureBubbleBackdrop
         var rect = Clip(requested);
         if (rect.Width < 2 || rect.Height < 2) return null;
 
+        var lookupKey = PlateCacheKey.ForLookup(area, wash, text, glyphHeight, writtenHeight, shape);
+        if (_plateCache.TryGetValue(lookupKey, out var cached))
+            return cached;
+
         // Nothing beats a flat card on a surface that really is flat, and on a sharp one a plate
         // is worse than nothing. Null hands the caller back to the card it drew before.
         double flat = Crispness(area, glyphHeight) >= SharpNeighbourhood ? SharpFlatShare : SoftFlatShare;
-        if (Uniformity(area, glyphHeight) >= flat) return null;
+        if (Uniformity(area, glyphHeight) >= flat)
+        {
+            CachePlate(lookupKey, null);
+            return null;
+        }
 
         double sigma = Math.Clamp(glyphHeight * BlurFactor, 1, 16);
         int pad = (int)Math.Ceiling(sigma * 3);
@@ -380,9 +444,10 @@ internal sealed class CaptureBubbleBackdrop
             // the picture nothing; washing the whole plate toward black or white costs exactly
             // what this class exists to preserve, so it is the fallback and not the first answer.
             int ring = (int)Math.Round(Feather(glyphHeight));
-            var palette = shape is null
+            var polygons = shape is not null ? PrecomputePolygons(shape) : null;
+            var palette = polygons is null
                 ? Palette(plate, ring, Math.Max(ring, (int)Math.Round((plate.Height - writtenHeight) / 2)))
-                : ShapePalette(plate, requested.X, requested.Y, shape);
+                : ShapePalette(plate, requested.X, requested.Y, polygons);
 
             var legible = Legible(palette, text, ComfortableContrast);
             if (!Clears(palette, legible, Colors.Black, 0, PlateContrast))
@@ -412,12 +477,12 @@ internal sealed class CaptureBubbleBackdrop
                     text, ComfortableContrast);
             }
 
-            var faded = shape is null
+            var faded = polygons is null
                 ? Fade(plate, Feather(glyphHeight))
-                : Fade(plate, Feather(glyphHeight), requested.X, requested.Y, shape);
+                : Fade(plate, Feather(glyphHeight), requested.X, requested.Y, polygons);
             var brush = new ImageBrush(faded) { Stretch = Stretch.Fill };
             brush.Freeze();
-            return new CaptureBubblePlate(brush, legible);
+            return CachePlate(lookupKey, new CaptureBubblePlate(brush, legible));
         }
         catch (Exception)
         {
@@ -461,12 +526,12 @@ internal sealed class CaptureBubbleBackdrop
     }
 
     /// <summary>
-    /// The colours of the part of the plate inside <paramref name="shape"/>, which is where the
+    /// The colours of the part of the plate inside <paramref name="polygons"/>, which is where the
     /// text is written. <paramref name="left"/> and <paramref name="top"/> are where the plate's
     /// first pixel lies in the frame.
     /// </summary>
     private static unsafe MediaColor[] ShapePalette(
-        ImageBuffer plate, int left, int top, IReadOnlyList<System.Windows.Point[]> shape)
+        ImageBuffer plate, int left, int top, TiltedEdge[][] polygons)
     {
         int stepX = Math.Max(1, plate.Width / 48);
         int stepY = Math.Max(1, plate.Height / 16);
@@ -474,9 +539,10 @@ internal sealed class CaptureBubbleBackdrop
         for (int y = stepY / 2; y < plate.Height; y += stepY)
         {
             byte* row = plate.Row(y);
+            double py = top + y + 0.5;
             for (int x = stepX / 2; x < plate.Width; x += stepX)
             {
-                if (!shape.Any(polygon => Ocr.TiltedText.Inside(polygon, left + x + .5, top + y + .5))) continue;
+                if (MaxDepth(polygons, left + x + 0.5, py) < 0) continue;
                 colours.Add(MediaColor.FromRgb(row[x * 3 + 2], row[x * 3 + 1], row[x * 3]));
             }
         }
@@ -574,11 +640,11 @@ internal sealed class CaptureBubbleBackdrop
     }
 
     /// <summary>
-    /// The plate as a bitmap that is opaque inside <paramref name="shape"/> and fades out over
+    /// The plate as a bitmap that is opaque inside <paramref name="polygons"/> and fades out over
     /// <paramref name="feather"/> pixels beyond it, by the same smoothstep as the rectangular one.
     /// </summary>
     private static unsafe BitmapSource Fade(
-        ImageBuffer plate, double feather, int left, int top, IReadOnlyList<System.Windows.Point[]> shape)
+        ImageBuffer plate, double feather, int left, int top, TiltedEdge[][] polygons)
     {
         int width = plate.Width;
         int height = plate.Height;
@@ -587,13 +653,14 @@ internal sealed class CaptureBubbleBackdrop
         for (int y = 0; y < height; y++)
         {
             byte* row = plate.Row(y);
+            double py = top + y + 0.5;
             for (int x = 0; x < width; x++)
             {
                 int i = (y * width + x) * 4;
                 pixels[i] = row[x * 3];
                 pixels[i + 1] = row[x * 3 + 1];
                 pixels[i + 2] = row[x * 3 + 2];
-                double depth = shape.Max(polygon => Ocr.TiltedText.Depth(polygon, left + x + .5, top + y + .5));
+                double depth = MaxDepth(polygons, left + x + 0.5, py);
                 pixels[i + 3] = depth >= 0 ? (byte)255
                     : feather <= 0 || -depth >= feather ? (byte)0
                     : Smoothstep((feather + depth) / feather);
@@ -603,6 +670,185 @@ internal sealed class CaptureBubbleBackdrop
         var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
         image.Freeze();
         return image;
+    }
+
+    private readonly record struct TiltedEdge(double Ax, double Ay, double Dx, double Dy, double Turn, double Length);
+
+    private static TiltedEdge[][] PrecomputePolygons(IReadOnlyList<System.Windows.Point[]> shape)
+    {
+        var polygons = new TiltedEdge[shape.Count][];
+        for (int p = 0; p < shape.Count; p++)
+        {
+            var polygon = shape[p];
+            double area = 0;
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                var a = polygon[i];
+                var b = polygon[(i + 1) % polygon.Length];
+                area += a.X * b.Y - b.X * a.Y;
+            }
+            if (area == 0)
+            {
+                polygons[p] = [];
+                continue;
+            }
+            double turn = Math.Sign(area);
+            var edges = new List<TiltedEdge>(polygon.Length);
+            for (int i = 0; i < polygon.Length; i++)
+            {
+                var a = polygon[i];
+                var b = polygon[(i + 1) % polygon.Length];
+                double dx = b.X - a.X;
+                double dy = b.Y - a.Y;
+                double length = Math.Sqrt(dx * dx + dy * dy);
+                if (length == 0) continue;
+                edges.Add(new TiltedEdge(a.X, a.Y, dx, dy, turn, length));
+            }
+            polygons[p] = [.. edges];
+        }
+        return polygons;
+    }
+
+    private static double MaxDepth(TiltedEdge[][] polygons, double px, double py)
+    {
+        double depth = double.NegativeInfinity;
+        for (int p = 0; p < polygons.Length; p++)
+        {
+            var edges = polygons[p];
+            if (edges.Length == 0) continue;
+            double polyDepth = double.MaxValue;
+            for (int e = 0; e < edges.Length; e++)
+            {
+                ref readonly var edge = ref edges[e];
+                double cross = edge.Dx * (py - edge.Ay) - edge.Dy * (px - edge.Ax);
+                double d = edge.Turn * cross / edge.Length;
+                if (d < polyDepth) polyDepth = d;
+            }
+            if (polyDepth > depth) depth = polyDepth;
+        }
+        return depth;
+    }
+
+    private CaptureBubblePlate? CachePlate(in PlateCacheKey lookupKey, CaptureBubblePlate? value)
+    {
+        if (_plateCache.Count >= MaxCachedPlates)
+            return value;
+        return _plateCache.GetOrAdd(lookupKey.ToOwned(), value);
+    }
+
+    private readonly struct PlateCacheKey : IEquatable<PlateCacheKey>
+    {
+        private readonly long _x, _y, _w, _h;
+        private readonly long _glyphHeight, _writtenHeight;
+        private readonly uint _wash, _text;
+        private readonly IReadOnlyList<System.Windows.Point[]>? _shape;
+        private readonly int _hash;
+
+        private PlateCacheKey(
+            long x, long y, long w, long h,
+            long glyphHeight, long writtenHeight,
+            uint wash, uint text,
+            IReadOnlyList<System.Windows.Point[]>? shape,
+            int hash)
+        {
+            _x = x;
+            _y = y;
+            _w = w;
+            _h = h;
+            _glyphHeight = glyphHeight;
+            _writtenHeight = writtenHeight;
+            _wash = wash;
+            _text = text;
+            _shape = shape;
+            _hash = hash;
+        }
+
+        public static PlateCacheKey ForLookup(
+            WpfRect area, MediaColor wash, MediaColor text, double glyphHeight, double writtenHeight,
+            IReadOnlyList<System.Windows.Point[]>? shape)
+        {
+            long x = DoubleBits(area.X);
+            long y = DoubleBits(area.Y);
+            long w = DoubleBits(area.Width);
+            long h = DoubleBits(area.Height);
+            long gh = DoubleBits(glyphHeight);
+            long wh = DoubleBits(writtenHeight);
+            uint washRgb = (uint)((wash.R << 16) | (wash.G << 8) | wash.B);
+            uint textArgb = (uint)((text.A << 24) | (text.R << 16) | (text.G << 8) | text.B);
+
+            var hc = new HashCode();
+            hc.Add(x);
+            hc.Add(y);
+            hc.Add(w);
+            hc.Add(h);
+            hc.Add(gh);
+            hc.Add(wh);
+            hc.Add(washRgb);
+            hc.Add(textArgb);
+            if (shape is not null)
+            {
+                hc.Add(shape.Count);
+                for (int p = 0; p < shape.Count; p++)
+                {
+                    var poly = shape[p];
+                    hc.Add(poly.Length);
+                    for (int i = 0; i < poly.Length; i++)
+                    {
+                        hc.Add(DoubleBits(poly[i].X));
+                        hc.Add(DoubleBits(poly[i].Y));
+                    }
+                }
+            }
+            return new PlateCacheKey(x, y, w, h, gh, wh, washRgb, textArgb, shape, hc.ToHashCode());
+        }
+
+        public PlateCacheKey ToOwned()
+        {
+            if (_shape is null) return this;
+            var copy = new System.Windows.Point[_shape.Count][];
+            for (int p = 0; p < _shape.Count; p++)
+            {
+                var src = _shape[p];
+                var dst = new System.Windows.Point[src.Length];
+                Array.Copy(src, dst, src.Length);
+                copy[p] = dst;
+            }
+            return new PlateCacheKey(_x, _y, _w, _h, _glyphHeight, _writtenHeight, _wash, _text, copy, _hash);
+        }
+
+        public bool Equals(PlateCacheKey other)
+        {
+            if (_hash != other._hash
+                || _x != other._x || _y != other._y || _w != other._w || _h != other._h
+                || _glyphHeight != other._glyphHeight || _writtenHeight != other._writtenHeight
+                || _wash != other._wash || _text != other._text)
+                return false;
+
+            if (ReferenceEquals(_shape, other._shape)) return true;
+            if (_shape is null || other._shape is null || _shape.Count != other._shape.Count) return false;
+
+            for (int p = 0; p < _shape.Count; p++)
+            {
+                var a = _shape[p];
+                var b = other._shape[p];
+                if (a.Length != b.Length) return false;
+                for (int i = 0; i < a.Length; i++)
+                {
+                    if (DoubleBits(a[i].X) != DoubleBits(b[i].X) || DoubleBits(a[i].Y) != DoubleBits(b[i].Y))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is PlateCacheKey other && Equals(other);
+
+        public override int GetHashCode() => _hash;
+
+        private static long DoubleBits(double value) =>
+            double.IsNaN(value) ? BitConverter.DoubleToInt64Bits(double.NaN)
+            : value == 0 ? 0L
+            : BitConverter.DoubleToInt64Bits(value);
     }
 
     private static byte Smoothstep(double t) => (byte)Math.Round(255 * t * t * (3 - 2 * t));

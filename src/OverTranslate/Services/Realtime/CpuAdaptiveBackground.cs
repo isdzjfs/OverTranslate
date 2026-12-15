@@ -775,7 +775,8 @@ internal static class CpuHoleRepair
     /// <summary>The square the structured fill is computed in, one at a time.</summary>
     private const int Tile = 96;
 
-    public static CpuRepair Repair(ImageBuffer source, ImageBuffer mask, CancellationToken token = default)
+    public static CpuRepair Repair(
+        ImageBuffer source, ImageBuffer mask, CancellationToken token = default, bool addGrain = true)
     {
         token.ThrowIfCancellationRequested();
         if (source.Type != PixelType.U8C3 || mask.Type != PixelType.U8C1 || source.Size != mask.Size)
@@ -793,7 +794,11 @@ internal static class CpuHoleRepair
         most /= 255;
         token.ThrowIfCancellationRequested();
 
-        if (most <= .02) return Grained(Structured(source, mask, token), source, mask, area);
+        if (most <= .02)
+        {
+            var repair = Structured(source, mask, holes, token);
+            return addGrain ? Grained(repair, source, mask, area) : repair;
+        }
 
         using var smooth = SmoothFill(reduced, frame.Size);
         token.ThrowIfCancellationRequested();
@@ -801,13 +806,15 @@ internal static class CpuHoleRepair
         {
             var only = source.Clone();
             using (var target = new ImageBuffer(only, area)) smooth.CopyTo(target, within);
-            return Grained(new(only, 0, 0), source, mask, area);
+            var repair = new CpuRepair(only, 0, 0);
+            return addGrain ? Grained(repair, source, mask, area) : repair;
         }
 
         // Both fills are wanted, and mixing whole frames would pay for every pixel of a screen to
         // settle a question only the text asks. The tile loop already walks what the mask covers,
         // so the mix happens there, on the tiles and through the same mask the fill is written by.
-        return Grained(Structured(source, mask, token, smooth, slope, area), source, mask, area);
+        var blended = Structured(source, mask, holes, token, smooth, slope, area);
+        return addGrain ? Grained(blended, source, mask, area) : blended;
     }
 
     /// <summary>The window the surrounding grain is measured over, in full-resolution pixels.</summary>
@@ -977,7 +984,7 @@ internal static class CpuHoleRepair
     }
 
     /// <summary>Inpainting, tile by tile, at the resolution each tile's holes are thin enough for.</summary>
-    private static CpuRepair Structured(ImageBuffer source, ImageBuffer mask, CancellationToken token,
+    private static CpuRepair Structured(ImageBuffer source, ImageBuffer mask, Rectangle holes, CancellationToken token,
         ImageBuffer? smooth = null, ImageBuffer? share = null, Rectangle within = default)
     {
         var holeBounds = within;
@@ -986,11 +993,15 @@ internal static class CpuHoleRepair
         try
         {
             using var distance = DistanceTransform.Chamfer3(mask);
-            int full = 0, reduced = 0;
             const int tile = Tile, guard = 24;
             int width = source.Width, height = source.Height;
-            for (int y = 0; y < height; y += tile)
-            for (int x = 0; x < width; x += tile)
+            var fullTiles = new List<(Rectangle Area, Rectangle Context)>();
+            var reducedTiles = new List<Rectangle>();
+
+            int startY = (holes.Y / tile) * tile;
+            int startX = (holes.X / tile) * tile;
+            for (int y = startY; y < holes.Bottom; y += tile)
+            for (int x = startX; x < holes.Right; x += tile)
             {
                 token.ThrowIfCancellationRequested();
                 var area = new Rectangle(x, y, Math.Min(tile, width - x), Math.Min(tile, height - y));
@@ -1011,43 +1022,75 @@ internal static class CpuHoleRepair
                 var context = new Rectangle(Math.Max(0, x - guard), Math.Max(0, y - guard),
                     Math.Min(width, area.Right + guard) - Math.Max(0, x - guard),
                     Math.Min(height, area.Bottom + guard) - Math.Max(0, y - guard));
-                using var frame = new ImageBuffer(source, context);
-                using var holes = new ImageBuffer(mask, context);
+                using var holeContext = new ImageBuffer(mask, context);
                 // A crop with nothing observed in it cannot be filled from itself, so it is filled
                 // from the reduced repair, which reads the whole frame. It used to be skipped, which
                 // left the tile as it was: in the middle of a wide enough mask — a column of manga
                 // text over dark hair, where the mask had taken the texture too — a square of the
                 // source text stood untouched inside the erase.
-                bool blind = Statistics.CountNonZero(holes) == holes.Height * holes.Width;
-                ImageBuffer filled;
+                bool blind = Statistics.CountNonZero(holeContext) == holeContext.Height * holeContext.Width;
                 if (!blind && (radius <= 5 || Math.Min(context.Width, context.Height) < 8))
-                {
-                    filled = Inpaint.NavierStokes(frame, holes, FillRadius);
-                    full++;
-                }
+                    fullTiles.Add((area, context));
                 else
+                    reducedTiles.Add(area);
+            }
+
+            int threads = Math.Max(1, ParallelRows.Threads);
+
+            // Every tile reads immutable inputs (source, mask, smooth, share) and writes only into
+            // its own disjoint grid cell of result, so parallelising non-empty tiles is deterministic
+            // and race-free.
+            if (fullTiles.Count > 0)
+            {
+                void ProcessFull(int index)
                 {
-                    coarse ??= RepairReduced(source, mask);
-                    using var coarseTile = new ImageBuffer(coarse, area);
-                    using var coarseTarget = new ImageBuffer(result, area);
-                    using var coarseFill = Blend(coarseTile, smooth, share, area, within);
-                    coarseFill.CopyTo(coarseTarget, tileMask);
-                    reduced++;
-                    continue;
-                }
-                // Every tile reads original pixels; only its own interior is published. The guard
-                // makes neighbouring glyphs unavailable as donors without duplicating writes.
-                using (filled)
-                {
-                    var local = new Rectangle(x - context.X, y - context.Y, area.Width, area.Height);
+                    token.ThrowIfCancellationRequested();
+                    var (area, context) = fullTiles[index];
+                    using var frame = new ImageBuffer(source, context);
+                    using var holeContext = new ImageBuffer(mask, context);
+                    using var filled = Inpaint.NavierStokes(frame, holeContext, FillRadius);
+                    var local = new Rectangle(area.X - context.X, area.Y - context.Y, area.Width, area.Height);
                     using var interior = new ImageBuffer(filled, local);
+                    using var tileMask = new ImageBuffer(mask, area);
                     using var target = new ImageBuffer(result, area);
                     using var fill = Blend(interior, smooth, share, area, within);
                     fill.CopyTo(target, tileMask);
                 }
+
+                if (threads > 1 && fullTiles.Count > 1)
+                    Parallel.For(0, fullTiles.Count,
+                        new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = token },
+                        ProcessFull);
+                else
+                    for (int i = 0; i < fullTiles.Count; i++) ProcessFull(i);
             }
+
+            if (reducedTiles.Count > 0)
+            {
+                token.ThrowIfCancellationRequested();
+                coarse = RepairReduced(source, mask, holes);
+
+                void ProcessReduced(int index)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var area = reducedTiles[index];
+                    using var tileMask = new ImageBuffer(mask, area);
+                    using var coarseTile = new ImageBuffer(coarse, area);
+                    using var coarseTarget = new ImageBuffer(result, area);
+                    using var coarseFill = Blend(coarseTile, smooth, share, area, within);
+                    coarseFill.CopyTo(coarseTarget, tileMask);
+                }
+
+                if (threads > 1 && reducedTiles.Count > 1)
+                    Parallel.For(0, reducedTiles.Count,
+                        new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = token },
+                        ProcessReduced);
+                else
+                    for (int i = 0; i < reducedTiles.Count; i++) ProcessReduced(i);
+            }
+
             token.ThrowIfCancellationRequested();
-            return new(result, full, reduced);
+            return new(result, fullTiles.Count, reducedTiles.Count);
         }
         catch { result.Dispose(); throw; }
         finally { coarse?.Dispose(); }
@@ -1299,8 +1342,23 @@ internal static class CpuHoleRepair
             Math.Min(size.Height, area.Bottom + margin) - y);
     }
 
-    internal static ImageBuffer RepairReduced(ImageBuffer source, ImageBuffer mask)
+    internal static ImageBuffer RepairReduced(ImageBuffer source, ImageBuffer mask) =>
+        RepairReduced(source, mask, Statistics.BoundingRect(mask));
+
+    private static ImageBuffer RepairReduced(ImageBuffer source, ImageBuffer mask, Rectangle holes)
     {
+        if (holes.Width == 0 || holes.Height == 0) return source.Clone();
+
+        // Crop the half-resolution fallback to the holes' bounding box plus an even-aligned guard
+        // margin so Navier-Stokes never runs across untouched parts of a large capture while keeping
+        // identical 2x2 area/bilinear alignment and full boundary context around every hole.
+        const int margin = 24;
+        int left = Math.Max(0, holes.X - margin) & ~1;
+        int top = Math.Max(0, holes.Y - margin) & ~1;
+        int right = Math.Min(source.Width, (holes.Right + margin + 1) & ~1);
+        int bottom = Math.Min(source.Height, (holes.Bottom + margin + 1) & ~1);
+        var crop = Rectangle.FromLTRB(left, top, right, bottom);
+
         // Compute only the missing content at half resolution; composite at native resolution.
         // Expanding before area resampling prevents a thin masked stroke from disappearing.
         //
@@ -1310,16 +1368,23 @@ internal static class CpuHoleRepair
         // antialiased edge of the glyph, and a fill anchored there inherits the thing it was meant
         // to remove. The backdrop plate's guard test reads that directly, as a gradient it cut from
         // the repaired frame going four levels flatter. One level of error is not worth it.
-        using var expanded = ImageBuffer.Uninitialized(mask.Size, PixelType.U8C1);
-        Morphology.Dilate(mask, expanded, StructuringElement.Ellipse(3, 3));
-        var size = new Size(Math.Max(1, source.Width / 2), Math.Max(1, source.Height / 2));
-        using var small = Resize.To(source, size, Interpolation.Area);
+        using var sourceCrop = new ImageBuffer(source, crop);
+        using var maskCrop = new ImageBuffer(mask, crop);
+        using var expanded = ImageBuffer.Uninitialized(crop.Size, PixelType.U8C1);
+        Morphology.Dilate(maskCrop, expanded, StructuringElement.Ellipse(3, 3));
+        var size = new Size(Math.Max(1, crop.Width / 2), Math.Max(1, crop.Height / 2));
+        using var small = Resize.To(sourceCrop, size, Interpolation.Area);
         using var smallMask = Resize.To(expanded, size, Interpolation.Area);
         Threshold.Binary(smallMask, smallMask, 0, 255);
         using var filled = Inpaint.NavierStokes(small, smallMask, FillRadius);
-        using var full = Resize.To(filled, source.Size, Interpolation.Linear);
+        using var full = Resize.To(filled, crop.Size, Interpolation.Linear);
         var result = source.Clone();
-        full.CopyTo(result, mask);
-        return result;
+        try
+        {
+            using var target = new ImageBuffer(result, crop);
+            full.CopyTo(target, maskCrop);
+            return result;
+        }
+        catch { result.Dispose(); throw; }
     }
 }

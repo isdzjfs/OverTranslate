@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Drawing;
 using MediaColor = System.Windows.Media.Color;
 
@@ -142,71 +143,99 @@ internal static class TextLayerReader
         PixelWindow window, Rectangle outer, Rectangle inner, MediaColor surface, MediaColor outline)
     {
         int width = outer.Width, height = outer.Height;
-        var other = new bool[width * height];
-        for (int y = 0; y < height; y++)
-            for (int x = 0; x < width; x++)
-                other[y * width + x] = window.Distance(outer.Left + x, outer.Top + y, outline.R, outline.G, outline.B) >= Near;
+        int cellCount = width * height;
+        if (cellCount <= 0) return null;
 
-        // Everything not the outline that can walk to the ring without crossing it. Every pixel
-        // enters the queue at most once, so the queue is a plain array the size of the window.
-        var reached = new bool[width * height];
-        var queue = new int[width * height];
-        int head = 0, tail = 0;
-        for (int y = 0; y < height; y++)
+        var other = ArrayPool<byte>.Shared.Rent(cellCount);
+        var reached = ArrayPool<byte>.Shared.Rent(cellCount);
+        var queue = ArrayPool<int>.Shared.Rent(cellCount);
+        try
         {
-            for (int x = 0; x < width; x++)
+            reached.AsSpan(0, cellCount).Clear();
+            for (int y = 0; y < height; y++)
             {
-                int i = y * width + x;
-                if (!other[i] || inner.Contains(outer.Left + x, outer.Top + y)) continue;
-                reached[i] = true;
-                queue[tail++] = i;
+                int rowOffset = y * width;
+                int fy = outer.Top + y;
+                for (int x = 0; x < width; x++)
+                    other[rowOffset + x] = window.Distance(outer.Left + x, fy, outline.R, outline.G, outline.B) >= Near
+                        ? (byte)1
+                        : (byte)0;
             }
-        }
-        while (head < tail)
-        {
-            int i = queue[head++];
-            int x = i % width;
-            if (x > 0 && other[i - 1] && !reached[i - 1]) { reached[i - 1] = true; queue[tail++] = i - 1; }
-            if (x < width - 1 && other[i + 1] && !reached[i + 1]) { reached[i + 1] = true; queue[tail++] = i + 1; }
-            if (i >= width && other[i - width] && !reached[i - width]) { reached[i - width] = true; queue[tail++] = i - width; }
-            if (i + width < other.Length && other[i + width] && !reached[i + width]) { reached[i + width] = true; queue[tail++] = i + width; }
-        }
 
-        long outlined = 0, enclosed = 0;
-        var vote = new DominantColorVote();
-        for (int y = inner.Top; y < inner.Bottom; y++)
-        {
-            for (int x = inner.Left; x < inner.Right; x++)
+            // Everything not the outline that can walk to the ring without crossing it. Every pixel
+            // enters the queue at most once, so the queue is a plain pooled array the size of the window.
+            int innerLeft = inner.Left - outer.Left;
+            int innerTop = inner.Top - outer.Top;
+            int innerRight = inner.Right - outer.Left;
+            int innerBottom = inner.Bottom - outer.Top;
+            int head = 0, tail = 0;
+            for (int y = 0; y < height; y++)
             {
-                int i = (y - outer.Top) * width + (x - outer.Left);
-                if (!other[i]) outlined++;
-                else if (!reached[i])
+                int rowOffset = y * width;
+                bool inY = y >= innerTop && y < innerBottom;
+                for (int x = 0; x < width; x++)
                 {
-                    enclosed++;
-                    var c = window.At(x, y);
-                    vote.Add(c.R, c.G, c.B);
+                    if (inY && x >= innerLeft && x < innerRight) continue;
+                    int i = rowOffset + x;
+                    if (other[i] == 0) continue;
+                    reached[i] = 1;
+                    queue[tail++] = i;
                 }
             }
-        }
-        if (outlined == 0 || enclosed < outlined * Enclosure || vote.Dominant() is not { } body)
-            return null;
-        if (Distance(body, outline) < Apart)
-            return null;
-
-        long bodyLike = 0, bodyEnclosed = 0;
-        for (int y = inner.Top; y < inner.Bottom; y++)
-        {
-            for (int x = inner.Left; x < inner.Right; x++)
+            while (head < tail)
             {
-                if (window.Distance(x, y, body.R, body.G, body.B) >= Near) continue;
-                bodyLike++;
-                int i = (y - outer.Top) * width + (x - outer.Left);
-                if (other[i] && !reached[i]) bodyEnclosed++;
+                int i = queue[head++];
+                int x = i % width;
+                if (x > 0 && other[i - 1] != 0 && reached[i - 1] == 0) { reached[i - 1] = 1; queue[tail++] = i - 1; }
+                if (x < width - 1 && other[i + 1] != 0 && reached[i + 1] == 0) { reached[i + 1] = 1; queue[tail++] = i + 1; }
+                if (i >= width && other[i - width] != 0 && reached[i - width] == 0) { reached[i - width] = 1; queue[tail++] = i - width; }
+                if (i + width < cellCount && other[i + width] != 0 && reached[i + width] == 0) { reached[i + width] = 1; queue[tail++] = i + width; }
             }
+
+            long outlined = 0, enclosed = 0;
+            var vote = new DominantColorVote();
+            for (int y = inner.Top; y < inner.Bottom; y++)
+            {
+                int rowOffset = (y - outer.Top) * width - outer.Left;
+                for (int x = inner.Left; x < inner.Right; x++)
+                {
+                    int i = rowOffset + x;
+                    if (other[i] == 0) outlined++;
+                    else if (reached[i] == 0)
+                    {
+                        enclosed++;
+                        var c = window.At(x, y);
+                        vote.Add(c.R, c.G, c.B);
+                    }
+                }
+            }
+            if (outlined == 0 || enclosed < outlined * Enclosure || vote.Dominant() is not { } body)
+                return null;
+            if (Distance(body, outline) < Apart)
+                return null;
+
+            long bodyLike = 0, bodyEnclosed = 0;
+            for (int y = inner.Top; y < inner.Bottom; y++)
+            {
+                int rowOffset = (y - outer.Top) * width - outer.Left;
+                for (int x = inner.Left; x < inner.Right; x++)
+                {
+                    if (window.Distance(x, y, body.R, body.G, body.B) >= Near) continue;
+                    bodyLike++;
+                    int i = rowOffset + x;
+                    if (other[i] != 0 && reached[i] == 0) bodyEnclosed++;
+                }
+            }
+            double share = bodyLike == 0 ? 0 : bodyEnclosed / (double)bodyLike;
+            bool standsOut = Distance(body, surface) >= Apart;
+            return share >= (standsOut ? EnclosedWithContrast : EnclosedAlone) ? body : null;
         }
-        double share = bodyLike == 0 ? 0 : bodyEnclosed / (double)bodyLike;
-        bool standsOut = Distance(body, surface) >= Apart;
-        return share >= (standsOut ? EnclosedWithContrast : EnclosedAlone) ? body : null;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(other);
+            ArrayPool<byte>.Shared.Return(reached);
+            ArrayPool<int>.Shared.Return(queue);
+        }
     }
 
     /// <summary>

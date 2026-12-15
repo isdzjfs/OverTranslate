@@ -36,12 +36,7 @@ internal static class CaptureBackgroundColor
     public static MediaColor? BetweenLines(Bitmap frame, IReadOnlyList<WpfRect> lines, bool vertical)
     {
         if (frame.Width <= 0 || frame.Height <= 0) return null;
-
-        var ordered = lines
-            .Where(line => line.Width > 0 && line.Height > 0
-                && double.IsFinite(line.X + line.Y + line.Width + line.Height))
-            .OrderBy(line => vertical ? line.X : line.Y)
-            .ToArray();
+        var ordered = OrderValidLines(lines, vertical);
         if (ordered.Length < 2) return null;
 
         var vote = new DominantColorVote();
@@ -53,22 +48,75 @@ internal static class CaptureBackgroundColor
             if (gap.Width <= 0 || gap.Height <= 0) continue;
             if (PixelWindow.Read(frame, gap) is not { } pixels) continue;
 
-            int step = Math.Max(1, (int)Math.Ceiling(Math.Sqrt((double)gap.Width * gap.Height / 2048)));
-            for (int y = gap.Top; y < gap.Bottom; y += step)
-            {
-                for (int x = gap.Left; x < gap.Right; x += step)
-                {
-                    // A third line can cross the gap between this pair — a superscript, or a
-                    // column of a table read as one paragraph. Its glyphs are not the paper.
-                    if (ordered.Any(line => line.Contains(x, y))) continue;
-
-                    var pixel = pixels.At(x, y);
-                    vote.Add(pixel.R, pixel.G, pixel.B);
-                    samples++;
-                }
-            }
+            samples += SampleGap(pixels, gap, ordered, vote);
         }
 
+        return FinalizeVote(vote, samples);
+    }
+
+    /// <summary>
+    /// The paper colour read from a shared <see cref="CapturedFramePixels"/> snapshot without
+    /// <see cref="Bitmap.LockBits"/> contention, bit-identical to <see cref="BetweenLines(Bitmap, IReadOnlyList{WpfRect}, bool)"/>.
+    /// </summary>
+    public static MediaColor? BetweenLines(CapturedFramePixels frame, IReadOnlyList<WpfRect> lines, bool vertical)
+    {
+        if (frame is null || frame.IsEmpty) return null;
+        var ordered = OrderValidLines(lines, vertical);
+        if (ordered.Length < 2) return null;
+
+        var pixels = frame.AsPixelWindow();
+        var vote = new DominantColorVote();
+        int samples = 0;
+
+        for (int i = 1; i < ordered.Length; i++)
+        {
+            var gap = Gap(ordered[i - 1], ordered[i], vertical, frame.Width, frame.Height);
+            if (gap.Width <= 0 || gap.Height <= 0) continue;
+
+            samples += SampleGap(pixels, gap, ordered, vote);
+        }
+
+        return FinalizeVote(vote, samples);
+    }
+
+    private static WpfRect[] OrderValidLines(IReadOnlyList<WpfRect> lines, bool vertical) =>
+        lines
+            .Where(line => line.Width > 0 && line.Height > 0
+                && double.IsFinite(line.X + line.Y + line.Width + line.Height))
+            .OrderBy(line => vertical ? line.X : line.Y)
+            .ToArray();
+
+    private static int SampleGap(PixelWindow pixels, Rectangle gap, WpfRect[] ordered, DominantColorVote vote)
+    {
+        int samples = 0;
+        int step = Math.Max(1, (int)Math.Ceiling(Math.Sqrt((double)gap.Width * gap.Height / 2048)));
+        for (int y = gap.Top; y < gap.Bottom; y += step)
+        {
+            for (int x = gap.Left; x < gap.Right; x += step)
+            {
+                // A third line can cross the gap between this pair — a superscript, or a
+                // column of a table read as one paragraph. Its glyphs are not the paper.
+                if (AnyContains(ordered, x, y)) continue;
+
+                var pixel = pixels.At(x, y);
+                vote.Add(pixel.R, pixel.G, pixel.B);
+                samples++;
+            }
+        }
+        return samples;
+    }
+
+    private static bool AnyContains(WpfRect[] ordered, int x, int y)
+    {
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            if (ordered[i].Contains(x, y)) return true;
+        }
+        return false;
+    }
+
+    private static MediaColor? FinalizeVote(DominantColorVote vote, int samples)
+    {
         if (samples < MinimumSamples) return null;
         return vote.DominantWithShare() is { } dominant && dominant.Share >= Majority
             ? dominant.Color

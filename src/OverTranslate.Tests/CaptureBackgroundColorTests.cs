@@ -109,4 +109,30 @@ public class CaptureBackgroundColorTests
             SourceTextColorSampler.ForCaptureOverlay(frame, line),
             SourceTextColorSampler.ForCaptureOverlay(frame, line, [line]));
     }
+
+    [Fact]
+    public void BetweenLines_SharedPixelsMatchesBitmapIncludingCrossingThirdLine()
+    {
+        using var frame = ParagraphOnPanel();
+        // Paint a red crossing box inside the gap between lines 0 and 1, declared as a third line
+        // so the non-LINQ AnyContains guard skips its pixels just like the Bitmap path.
+        using (var g = Graphics.FromImage(frame))
+            g.FillRectangle(Brushes.Red, 120, 72, 160, 26);
+
+        var lines = new WpfRect[]
+        {
+            new(60, 55, 280, 20),
+            new(120, 72, 160, 26),
+            new(60, 95, 280, 20),
+            new(60, 135, 280, 20),
+        };
+
+        var pixels = CapturedFramePixels.FromBitmap(frame);
+        Assert.NotNull(pixels);
+
+        var fromBitmap = CaptureBackgroundColor.BetweenLines(frame, lines, vertical: false);
+        var fromPixels = CaptureBackgroundColor.BetweenLines(pixels!, lines, vertical: false);
+        Assert.Equal(MediaColor.FromRgb(Panel.R, Panel.G, Panel.B), fromBitmap);
+        Assert.Equal(fromBitmap, fromPixels);
+    }
 }

@@ -1,8 +1,13 @@
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.Windows.Media.Imaging;
+using OverTranslate.Imaging;
 using OverTranslate.Services;
+using OverTranslate.Services.Ocr;
+using OverTranslate.Services.Realtime;
 using Xunit;
 using MediaColor = System.Windows.Media.Color;
+using WpfPoint = System.Windows.Point;
 using WpfRect = System.Windows.Rect;
 
 namespace OverTranslate.Tests;
@@ -400,5 +405,333 @@ public class CaptureBubbleBackdropTests
         Assert.Null(backdrop!.Plate(
             new WpfRect(900, 900, 80, 30), System.Windows.Media.Colors.White,
             System.Windows.Media.Colors.Black, 20, 20));
+    }
+
+    [Fact]
+    public void Create_MatchesFromRepairedWithoutGrainAndSharedFramePixelsBitExactly()
+    {
+        using var frame = Photograph(from: 40, to: 210);
+        var pixels = CapturedFramePixels.FromBitmap(frame);
+        Assert.NotNull(pixels);
+
+        var fromBitmap = CaptureBubbleBackdrop.Create(frame, [Block()]);
+        var fromSnapshot = CaptureBubbleBackdrop.Create(pixels!, [Block()]);
+        using var repairedNoGrain = RealtimeCpuBackground.Repair(frame, [Block()], addGrain: false);
+        var fromRepairedNoGrain = CaptureBubbleBackdrop.FromRepaired(repairedNoGrain);
+
+        Assert.NotNull(fromBitmap);
+        Assert.NotNull(fromSnapshot);
+        Assert.NotNull(fromRepairedNoGrain);
+
+        double feather = CaptureBubbleBackdrop.Feather(Line.Height);
+        var area = new WpfRect(
+            Line.X - feather, Line.Y - feather, Line.Width + feather * 2, Line.Height + feather * 2);
+        var wash = MediaColor.FromRgb(0x80, 0x90, 0x70);
+        var text = MediaColor.FromRgb(0x10, 0x10, 0x10);
+
+        var pBitmap = fromBitmap!.Plate(area, wash, text, Line.Height, Line.Height);
+        var pSnapshot = fromSnapshot!.Plate(area, wash, text, Line.Height, Line.Height);
+        var pRepaired = fromRepairedNoGrain!.Plate(area, wash, text, Line.Height, Line.Height);
+
+        Assert.NotNull(pBitmap);
+        Assert.NotNull(pSnapshot);
+        Assert.NotNull(pRepaired);
+        Assert.Equal(pBitmap!.Value.Text, pSnapshot!.Value.Text);
+        Assert.Equal(pBitmap.Value.Text, pRepaired!.Value.Text);
+        Assert.Equal(ReadPixels(pBitmap.Value), ReadPixels(pSnapshot.Value));
+        Assert.Equal(ReadPixels(pBitmap.Value), ReadPixels(pRepaired.Value));
+        Assert.Equal(fromBitmap.Card(Line, text), fromSnapshot.Card(Line, text));
+        Assert.Equal(fromBitmap.Card(Line, text), fromRepairedNoGrain.Card(Line, text));
+    }
+
+    [Fact]
+    public void RealtimeRepair_DefaultsToAddGrainTrueAndDiffersFromNoGrainOnTexturedHole()
+    {
+        using var frame = Photograph(from: 50, to: 200);
+        using var defaultRepair = RealtimeCpuBackground.Repair(frame, [Block()]);
+        using var explicitGrain = RealtimeCpuBackground.Repair(frame, [Block()], addGrain: true);
+        using var noGrain = RealtimeCpuBackground.Repair(frame, [Block()], addGrain: false);
+
+        int diffDefaultVsExplicit = 0;
+        int diffGrainVsNoGrain = 0;
+        for (int y = 40; y < 68; y++)
+        {
+            for (int x = 40; x < 240; x++)
+            {
+                if (defaultRepair.GetPixel(x, y).ToArgb() != explicitGrain.GetPixel(x, y).ToArgb())
+                    diffDefaultVsExplicit++;
+                if (explicitGrain.GetPixel(x, y).ToArgb() != noGrain.GetPixel(x, y).ToArgb())
+                    diffGrainVsNoGrain++;
+            }
+        }
+
+        Assert.Equal(0, diffDefaultVsExplicit);
+        Assert.True(diffGrainVsNoGrain > 0, "Expected textured repair with grain to differ from addGrain: false.");
+    }
+
+    [Fact]
+    public void Plate_CacheReusesFrozenBrushAcrossIdenticalAndConcurrentCalls()
+    {
+        using var frame = Photograph();
+        var backdrop = CaptureBubbleBackdrop.Create(frame, [Block()]);
+        Assert.NotNull(backdrop);
+
+        double feather = CaptureBubbleBackdrop.Feather(Line.Height);
+        var area = new WpfRect(
+            Line.X - feather, Line.Y - feather, Line.Width + feather * 2, Line.Height + feather * 2);
+        var wash = MediaColor.FromRgb(0x80, 0x90, 0x70);
+        var text = MediaColor.FromRgb(0x10, 0x10, 0x10);
+
+        // Concurrent calls from background MTA threads (simulating OverlayWindow Parallel.For).
+        var concurrentResults = new CaptureBubblePlate?[16];
+        Parallel.For(0, concurrentResults.Length, i =>
+        {
+            var r = i % 2 == 0 ? area : new WpfRect(area.X + 4, area.Y + 2, area.Width, area.Height);
+            concurrentResults[i] = backdrop!.Plate(r, wash, text, Line.Height, Line.Height);
+        });
+
+        Assert.Equal(2, backdrop!.CachedPlateCount);
+        var first = concurrentResults[0];
+        var second = concurrentResults[1];
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.True(first!.Value.Brush.IsFrozen);
+        Assert.True(((BitmapSource)first.Value.Brush.ImageSource).IsFrozen);
+
+        var expectedEvenPixels = ReadPixels(first.Value);
+        var expectedOddPixels = ReadPixels(second!.Value);
+        for (int i = 0; i < concurrentResults.Length; i++)
+        {
+            Assert.NotNull(concurrentResults[i]);
+            Assert.Equal(i % 2 == 0 ? expectedEvenPixels : expectedOddPixels, ReadPixels(concurrentResults[i]!.Value));
+        }
+
+        // Subsequent call hits the cache and returns the exact same frozen ImageBrush instance.
+        var cachedHit = backdrop.Plate(area, wash, text, Line.Height, Line.Height);
+        Assert.NotNull(cachedHit);
+        Assert.Same(first.Value.Brush, cachedHit!.Value.Brush);
+        Assert.Equal(2, backdrop.CachedPlateCount);
+
+        // Verify the frozen brush built on a background thread can be attached to a WPF Border on STA.
+        Exception? staError = null;
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                var border = new System.Windows.Controls.Border { Background = cachedHit.Value.Brush };
+                Assert.Same(cachedHit.Value.Brush, border.Background);
+            }
+            catch (Exception ex) { staError = ex; }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        sta.Join();
+        Assert.Null(staError);
+    }
+
+    [Fact]
+    public void Plate_CachesNullForFlatSurfaceAndValueMatchesTiltedShapes()
+    {
+        using var flatFrame = Interface();
+        var flatBackdrop = CaptureBubbleBackdrop.Create(flatFrame, [Block()]);
+        Assert.NotNull(flatBackdrop);
+
+        double feather = CaptureBubbleBackdrop.Feather(Line.Height);
+        var flatArea = new WpfRect(
+            Line.X - feather, Line.Y - feather, Line.Width + feather * 2, Line.Height + feather * 2);
+        Assert.Null(flatBackdrop!.Plate(flatArea, MediaColor.FromRgb(0xE8, 0xE8, 0xE8), MediaColor.FromRgb(0x20, 0x20, 0x20), Line.Height, Line.Height));
+        Assert.Equal(1, flatBackdrop.CachedPlateCount);
+        Assert.Null(flatBackdrop.Plate(flatArea, MediaColor.FromRgb(0xE8, 0xE8, 0xE8), MediaColor.FromRgb(0x20, 0x20, 0x20), Line.Height, Line.Height));
+        Assert.Equal(1, flatBackdrop.CachedPlateCount);
+
+        // Tilted shape cache hits across distinct Point[] array instances and survives caller mutation.
+        using var photo = Photograph();
+        var photoBackdrop = CaptureBubbleBackdrop.Create(photo, [Block()]);
+        Assert.NotNull(photoBackdrop);
+
+        WpfPoint[] MakeQuad() => [new(48, 36), new(230, 48), new(226, 72), new(44, 60)];
+        var quadA = MakeQuad();
+        var tiltedArea = TiltedText.Enclosing(quadA);
+        tiltedArea.Inflate(feather, feather);
+
+        var p1 = photoBackdrop!.Plate(tiltedArea, MediaColor.FromRgb(0x80, 0x90, 0x70), MediaColor.FromRgb(0x10, 0x10, 0x10), Line.Height, Line.Height, [quadA]);
+        Assert.NotNull(p1);
+        Assert.Equal(1, photoBackdrop.CachedPlateCount);
+
+        // Mutate caller's array; cache key must have snapshotted the points cleanly.
+        quadA[0] = new WpfPoint(999, 999);
+        var p2 = photoBackdrop.Plate(tiltedArea, MediaColor.FromRgb(0x80, 0x90, 0x70), MediaColor.FromRgb(0x10, 0x10, 0x10), Line.Height, Line.Height, [MakeQuad()]);
+        Assert.NotNull(p2);
+        Assert.Same(p1!.Value.Brush, p2!.Value.Brush);
+        Assert.Equal(1, photoBackdrop.CachedPlateCount);
+    }
+
+    [Fact]
+    public void TiltedFade_PrecomputedPolygonLoopMatchesTiltedTextDepthExactly()
+    {
+        using var photo = Photograph(from: 40, to: 220);
+        var backdrop = CaptureBubbleBackdrop.Create(photo, [Block()]);
+        Assert.NotNull(backdrop);
+
+        double feather = CaptureBubbleBackdrop.Feather(Line.Height);
+        WpfPoint[] quad1 = [new(52, 34), new(215, 50), new(210, 74), new(47, 58)];
+        // Include a second polygon and a degenerate zero-area polygon to test multi-polygon max & edge handling.
+        WpfPoint[] quad2 = [new(120, 42), new(245, 38), new(248, 66), new(123, 70)];
+        WpfPoint[] degenerate = [new(10, 10), new(20, 10), new(30, 10)];
+        IReadOnlyList<WpfPoint[]> shape = [quad1, quad2, degenerate];
+
+        var area = TiltedText.Enclosing(quad1.Concat(quad2));
+        area.Inflate(feather, feather);
+        var plate = backdrop!.Plate(area, MediaColor.FromRgb(0x80, 0x90, 0x70), MediaColor.FromRgb(0x10, 0x10, 0x10), Line.Height, Line.Height, shape);
+        Assert.NotNull(plate);
+
+        var image = (BitmapSource)plate!.Value.Brush.ImageSource;
+        Assert.Equal(System.Windows.Media.PixelFormats.Bgra32, image.Format);
+        int width = image.PixelWidth, height = image.PixelHeight;
+        var pixels = ReadPixels(plate.Value);
+        int left = (int)Math.Floor(area.X);
+        int top = (int)Math.Floor(area.Y);
+
+        int opaque = 0, transparent = 0, feathered = 0;
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                double expectedDepth = shape.Max(poly => TiltedText.Depth(poly, left + x + 0.5, top + y + 0.5));
+                byte expectedAlpha = expectedDepth >= 0 ? (byte)255
+                    : feather <= 0 || -expectedDepth >= feather ? (byte)0
+                    : (byte)Math.Round(255 * ((feather + expectedDepth) / feather) * ((feather + expectedDepth) / feather) * (3 - 2 * ((feather + expectedDepth) / feather)));
+                byte actualAlpha = pixels[(y * width + x) * 4 + 3];
+                Assert.Equal(expectedAlpha, actualAlpha);
+
+                if (actualAlpha == 255) opaque++;
+                else if (actualAlpha == 0) transparent++;
+                else feathered++;
+            }
+        }
+
+        Assert.True(opaque > 0 && transparent > 0 && feathered > 0,
+            $"Expected opaque ({opaque}), feathered ({feathered}), and transparent ({transparent}) pixels.");
+    }
+
+    [Theory]
+    [InlineData("U8C1", 0, 0, 0, 0)]
+    [InlineData("U8C3", 0, 0, 0, 0)]
+    [InlineData("F32C1", 0, 0, 0, 0)]
+    [InlineData("F32C3", 0, 0, 0, 0)]
+    [InlineData("U8C1", 3, 5, 2, 4)]
+    [InlineData("U8C3", 4, 2, 7, 3)]
+    [InlineData("F32C1", 2, 3, 5, 1)]
+    [InlineData("F32C3", 1, 4, 2, 6)]
+    public void PadReplicate_MatchesScalarReferenceAcrossAllPixelTypesAndPadding(
+        string typeName, int top, int bottom, int left, int right)
+    {
+        var type = Enum.Parse<PixelType>(typeName);
+        using var parent = ImageBuffer.Uninitialized(29, 21, type);
+        int pixelSize = type.PixelSize();
+        for (int y = 0; y < parent.Height; y++)
+        {
+            var row = parent.RowSpan(y);
+            for (int i = 0; i < row.Length; i++)
+                row[i] = (byte)((y * 37 + i * 13 + 7) & 0xFF);
+        }
+
+        // Exercise a non-contiguous sub-view as well as full buffer.
+        using var view = new ImageBuffer(parent, new Rectangle(3, 2, 17, 13));
+        using var padded = Channels.PadReplicate(view, top, bottom, left, right);
+
+        Assert.Equal(view.Width + left + right, padded.Width);
+        Assert.Equal(view.Height + top + bottom, padded.Height);
+        Assert.Equal(type, padded.Type);
+
+        for (int y = 0; y < padded.Height; y++)
+        {
+            int sy = Math.Clamp(y - top, 0, view.Height - 1);
+            var srcRow = view.RowSpan(sy);
+            var dstRow = padded.RowSpan(y);
+            for (int x = 0; x < padded.Width; x++)
+            {
+                int sx = Math.Clamp(x - left, 0, view.Width - 1);
+                for (int b = 0; b < pixelSize; b++)
+                    Assert.Equal(srcRow[sx * pixelSize + b], dstRow[x * pixelSize + b]);
+            }
+        }
+    }
+
+    [Fact]
+    public void CpuHoleRepair_ParallelStructuredTilesAndCroppedRepairReducedMatchSerialDeterministically()
+    {
+        // Multi-tile textured frame with both thin strokes (full tiles) and a thick block (reduced tiles),
+        // positioned well away from the outer edges so RepairReduced crops to the holes' bounding box.
+        const int width = 640, height = 420;
+        using var source = ImageBuffer.Uninitialized(width, height, PixelType.U8C3);
+        for (int y = 0; y < height; y++)
+        {
+            var row = source.RowSpan(y);
+            for (int x = 0; x < width; x++)
+            {
+                int wave = ((x * 5 + y * 3) % 40) - 20;
+                row[x * 3] = (byte)Math.Clamp(80 + x / 6 + wave, 0, 255);
+                row[x * 3 + 1] = (byte)Math.Clamp(110 + y / 5 - wave, 0, 255);
+                row[x * 3 + 2] = (byte)Math.Clamp(140 + (x + y) / 10 + wave / 2, 0, 255);
+            }
+        }
+
+        using var mask = new ImageBuffer(width, height, PixelType.U8C1);
+        // Several thin bars spanning multiple 96x96 tiles (full-res Navier-Stokes).
+        for (int x = 80; x < 540; x += 24)
+        {
+            using var bar = new ImageBuffer(mask, new Rectangle(x, 70, 5, 22));
+            bar.SetTo(255);
+        }
+        // Thick hole forcing RepairReduced fallback (radius > 5).
+        using (var thick = new ImageBuffer(mask, new Rectangle(220, 200, 48, 36)))
+            thick.SetTo(255);
+
+        int previousThreads = ParallelRows.Threads;
+        try
+        {
+            ParallelRows.Threads = 1;
+            using var serial = CpuHoleRepair.Repair(source, mask, addGrain: false);
+
+            ParallelRows.Threads = 4;
+            using var parallel = CpuHoleRepair.Repair(source, mask, addGrain: false);
+
+            Assert.True(serial.FullTiles >= 2, $"Expected multiple full tiles, got {serial.FullTiles}");
+            Assert.True(serial.ReducedTiles >= 1, $"Expected at least one reduced tile, got {serial.ReducedTiles}");
+            Assert.Equal(serial.FullTiles, parallel.FullTiles);
+            Assert.Equal(serial.ReducedTiles, parallel.ReducedTiles);
+
+            for (int y = 0; y < height; y++)
+                Assert.True(serial.Image.RowSpan(y).SequenceEqual(parallel.Image.RowSpan(y)), $"Row {y} differed.");
+
+            // Pixels outside the mask must remain completely untouched.
+            for (int y = 0; y < height; y++)
+            {
+                var srcRow = source.RowSpan(y);
+                var outRow = parallel.Image.RowSpan(y);
+                var maskRow = mask.RowSpan(y);
+                for (int x = 0; x < width; x++)
+                {
+                    if (maskRow[x] != 0) continue;
+                    Assert.Equal(srcRow[x * 3], outRow[x * 3]);
+                    Assert.Equal(srcRow[x * 3 + 1], outRow[x * 3 + 1]);
+                    Assert.Equal(srcRow[x * 3 + 2], outRow[x * 3 + 2]);
+                }
+            }
+        }
+        finally
+        {
+            ParallelRows.Threads = previousThreads;
+        }
+    }
+
+    private static byte[] ReadPixels(CaptureBubblePlate plate)
+    {
+        var image = (BitmapSource)plate.Brush.ImageSource;
+        int stride = image.PixelWidth * 4;
+        var pixels = new byte[stride * image.PixelHeight];
+        image.CopyPixels(pixels, stride, 0);
+        return pixels;
     }
 }
