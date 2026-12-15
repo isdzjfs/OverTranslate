@@ -67,6 +67,17 @@ public partial class MainWindow : Window
     // Shared by 翻譯 and 複製原文: both recognise the same crop with the same arguments.
     private readonly CaptureOcrReuse _ocrReuse = new();
 
+    // Reuses the repaired backdrop under the same key as _ocrReuse so target-language or provider
+    // re-translates skip both cropping and full-frame inpainting while preserving cached plates.
+    private readonly CaptureBackdropReuse _backdropReuse = new();
+
+    // Speculative background OCR started right after selection release when AutoTranslateAfterSelection
+    // is enabled, overlapping recognition with OverlayWindow + ToolbarWindow construction.
+    private SpeculativeOcrRun? _speculativeOcr;
+
+    // EnterOverlayState duration from the most recent selection, reported on its first translation log.
+    private long _pendingEnterOverlayMs;
+
     // What the translator answered, one entry per group. Copying, the translation window and the
     // toolbar read this, and they must keep reading it: placement below may cut a group up so that
     // each source line gets its own share on screen, and a sentence handed back to the user in
@@ -139,6 +150,14 @@ public partial class MainWindow : Window
 
         // Ctrl+C 複製截圖 switched in the toolbar's menu mid-capture takes effect there and then.
         SettingsService.Instance.CaptureOptionsChanged += (_, _) => SyncCaptureCopyKey();
+
+        // ShowFilteredGroups skips work while debug boxes are off; turning them on mid-capture
+        // pushes the current filtered set onto the overlay immediately.
+        SettingsService.Instance.OcrDebugChanged += (_, _) =>
+        {
+            if (Dispatcher.CheckAccess()) ShowFilteredGroups();
+            else Dispatcher.BeginInvoke(ShowFilteredGroups);
+        };
     }
 
     private void OnRealtimeStateChanged(object? sender, EventArgs e) =>
@@ -822,6 +841,8 @@ public partial class MainWindow : Window
                 // OCR geometry belongs to the old crop until the user recognises this one.
                 _lastOcrBlocks = [];
                 _ocrReuse.Clear();
+                _backdropReuse.Clear();
+                ClearSpeculativeOcr();
                 _overlayWindow?.ShowOcrDebug([], selection.Left, selection.Top);
 
                 // The marks stay where they were drawn; what moves is the window onto them. See
@@ -886,10 +907,48 @@ public partial class MainWindow : Window
 
             var settings      = SettingsService.Instance.Current;
             var selection     = captureWindow.Selection;
+
+            // S1-01: when AutoTranslateAfterSelection is on, start cropping, Google preconnect,
+            // and background OCR immediately before EnterOverlayState constructs OverlayWindow and
+            // ToolbarWindow so UI construction overlaps with recognition.
+            if (settings.AutoTranslateAfterSelection &&
+                !(AppServices.Translation.RequiresApiKey && string.IsNullOrWhiteSpace(settings.ApiKey)))
+            {
+                var specStarted = Stopwatch.GetTimestamp();
+                var specSourceLang = Models.LanguageData.GetValidOcrSourceCode(settings.SourceLanguage);
+                var specVertical = settings.Capture.VerticalText;
+                var specLayout = CaptureLayoutPolicy.ForApplication(settings.Capture.LayoutMode);
+                if (OcrLanguageRouter.IsSupported(specSourceLang))
+                {
+                    var cloneStarted = Stopwatch.GetTimestamp();
+                    var specBitmap = captureWindow.CopySelectionBitmap();
+                    var specCloneMs = ElapsedMs(cloneStarted);
+                    if (specBitmap != null)
+                    {
+                        try
+                        {
+                            selection = captureWindow.Selection;
+                            PreconnectGoogleInBackground(settings.Provider, _sessionCts.Token);
+                            ClearSpeculativeOcr();
+                            _speculativeOcr = new SpeculativeOcrRun(
+                                captureWindow, selection, specSourceLang, specVertical, specLayout,
+                                specBitmap, _sessionCts.Token, specStarted, specCloneMs);
+                        }
+                        catch
+                        {
+                            specBitmap.Dispose();
+                            throw;
+                        }
+                    }
+                }
+            }
+
+            var enterOverlayStarted = Stopwatch.GetTimestamp();
             EnterOverlayState(captureWindow, selection, [], [], settings.SourceLanguage, hasTranslated: false);
+            _pendingEnterOverlayMs = ElapsedMs(enterOverlayStarted);
 
             // Fire in the same pass that built the overlay, before it paints: the toolbar's first
-            // frame already reads "翻譯中..." and the overlay's first frame already shows "辨識中".
+            // frame already reads "翻譯中..." and the overlay's first frame already shows "翻譯中".
             // Deferring this to a later dispatcher pass only adds a visible gap where the toolbar
             // sits idle after the selection is done.
             if (settings.AutoTranslateAfterSelection)
@@ -915,6 +974,8 @@ public partial class MainWindow : Window
         _lastOcrBlocks     = ocrBlocks;
         _lastTranslatedBlocks = blocks;
         _lastColoredBlocks = blocks;
+        _lastBackdrop      = null;
+        _backdropReuse.Clear();
         _captureFilter = null;
         _captureFilterShapes = null;
         _captureFilterRequest = null;
@@ -1028,6 +1089,10 @@ public partial class MainWindow : Window
             _selectionSessionId++;
             DisposeSessionHooks();
             CancelSession();
+            _ocrReuse.Clear();
+            _backdropReuse.Clear();
+            ClearSpeculativeOcr();
+            _pendingEnterOverlayMs = 0;
             CloseAnnotationPanel();
             CloseWindow(_toolbarWindow, w => w.Close(), nameof(ToolbarWindow));
             _toolbarWindow = null;
@@ -1064,6 +1129,7 @@ public partial class MainWindow : Window
         var selRect  = requestCaptureWindow?.Selection
             ?? new System.Windows.Rect(_lastSelPhysLeft, _lastSelPhysTop, _lastSelPhysWidth, _lastSelPhysHeight);
         var provider = settings.Provider;
+        var speculative = TakeSpeculativeOcr();
 
         // 翻譯 after 編輯框選範圍 with nothing changed: the translation taken off the screen goes
         // straight back up — nothing read, nothing asked, no 翻譯中. Anything changed, and the held
@@ -1073,12 +1139,14 @@ public partial class MainWindow : Window
                 requestCaptureWindow.Selection, req.SourceLang, req.TargetLang, req.IsVerticalText, provider)) is { } held &&
             requestCaptureWindow.PrepareForProcessing(out _))
         {
+            speculative?.Abandon();
             RestoreCaptureResult(held, requestCaptureWindow, requestToolbar);
             return;
         }
 
         if (AppServices.Translation.RequiresApiKey && string.IsNullOrWhiteSpace(settings.ApiKey))
         {
+            speculative?.Abandon();
             ShowNotice(
                 LocalizationService.Get("S.Main.MissingApiKeyTitle"),
                 LocalizationService.Get("S.Main.MissingApiKeyBody"));
@@ -1089,10 +1157,14 @@ public partial class MainWindow : Window
         _captureTranslating = true;
 
         // Each stage's share of the wait, for the line written when the bubbles are up. Recognition,
-        // the engine and the backdrop repair are each "the slow one" on some machine or screen, and
-        // a report of a slow capture says nothing about which without this.
+        // the engine, colour sampling, backdrop repair and UI layout are each "the slow one" on some
+        // machine or screen, and a report of a slow capture says nothing about which without this.
         var started = Stopwatch.GetTimestamp();
-        long ocrMs = 0, translateMs = 0, backdropMs = 0;
+        long enterOverlayMs = _pendingEnterOverlayMs;
+        _pendingEnterOverlayMs = 0;
+        long cloneMs = 0, ocrMs = 0, translateMs = 0, colorSampleMs = 0, backdropMs = 0;
+        long showOverlayMs = 0, layoutMs = 0, plateMs = 0;
+        bool backdropReused = false;
 
         // Whether the frame is handed straight back if this run ends without a translation: this run
         // is what locked it, and recognition — the one stage a redrawn box would fix — has not got
@@ -1102,11 +1174,16 @@ public partial class MainWindow : Window
         // screenshot tools. The way back to the box is the user's to take, through 編輯框選範圍 on
         // the toolbar — see OnEditSelectionRequested.
         bool frameStillRestorable = false;
+        Bitmap? ownedBitmap = null;
+        SpeculativeOcrRun? activeSpeculative = null;
+        Task<CapturedFramePixels?>? framePixelsTask = null;
 
         try
         {
             if (requestCaptureWindow == null || !requestCaptureWindow.PrepareForProcessing(out frameStillRestorable))
             {
+                speculative?.Abandon();
+                speculative = null;
                 ShowNotice(
                     LocalizationService.Get("S.Main.RecogniseFailedTitle"),
                     LocalizationService.Get("S.Main.NoImageBody"));
@@ -1119,44 +1196,94 @@ public partial class MainWindow : Window
             _lastSelPhysHeight = requestCaptureWindow.Selection.Height;
             selRect = requestCaptureWindow.Selection;
 
-            // The capture window owns CroppedBitmap and disposes it the instant it closes (Esc,
-            // CloseAll, re-capture). OCR runs on a thread pool thread and the colour sampling below
-            // happens after a second await, so both would read freed GDI+ memory if they used that
-            // instance directly. Take our own copy up front — cloning here is safe because we are
-            // still on the UI thread with no await since PrepareForTranslation — and let its
-            // lifetime match this request instead of the window's.
-            using var workBitmap = ClonePixels(requestCaptureWindow.CroppedBitmap!);
-
-            // Overlap cold connection setup with OCR when AutoTranslateAfterSelection was off or
-            // the user switched provider on the toolbar. Skip when OCR is reused (translation starts immediately).
-            if (!_ocrReuse.TryGet(
-                    requestCaptureWindow,
-                    requestCaptureWindow.Selection,
-                    req.SourceLang,
-                    req.IsVerticalText,
-                    CaptureLayoutPolicy.ForApplication(req.LayoutMode),
-                    out _))
+            var layoutMode = CaptureLayoutPolicy.ForApplication(req.LayoutMode);
+            if (speculative is not null &&
+                !speculative.Matches(requestCaptureWindow, selRect, req.SourceLang, req.IsVerticalText, layoutMode))
             {
-                PreconnectGoogleInBackground(provider, cancellationToken);
+                speculative.Abandon();
+                speculative = null;
             }
 
-            var stage = Stopwatch.GetTimestamp();
-            var recognition = await RecognizeCropAsync(
-                requestCaptureWindow,
-                workBitmap,
-                req.SourceLang,
-                req.IsVerticalText,
-                req.LayoutMode,
-                () => IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow),
-                cancellationToken,
-                progressKey: "S.Main.Translating");
-            if (recognition is not (var recognizedBlocks, var ocrReused))
-                return;
-            ocrMs = ElapsedMs(stage);
+            List<OcrTextBlock> recognizedBlocks;
+            bool ocrReused;
+            bool showedProcessing = false;
+
+            if (_ocrReuse.TryGet(requestCaptureWindow, selRect, req.SourceLang, req.IsVerticalText, layoutMode, out var reusedBlocks))
+            {
+                speculative?.Abandon();
+                speculative = null;
+                Log.Debug("Re-using the last recognition of this crop ({Count} blocks)", reusedBlocks.Count);
+                recognizedBlocks = reusedBlocks;
+                ocrReused = true;
+            }
+            else if (speculative is not null)
+            {
+                activeSpeculative = speculative;
+                speculative = null;
+                started = activeSpeculative.StartedAt;
+                Interlocked.Add(ref cloneMs, activeSpeculative.CloneMs);
+
+                if (!activeSpeculative.Task.IsCompleted)
+                {
+                    _overlayWindow?.ShowProcessing(
+                        _lastSelPhysLeft,
+                        _lastSelPhysTop,
+                        _lastSelPhysWidth,
+                        _lastSelPhysHeight,
+                        LocalizationService.Get("S.Main.Translating"));
+                    showedProcessing = true;
+                }
+
+                var recognized = await activeSpeculative.Task;
+                ocrMs = ElapsedMs(activeSpeculative.OcrStartedAt);
+                if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
+                    return;
+
+                _ocrReuse.Remember(requestCaptureWindow, selRect, req.SourceLang, req.IsVerticalText, layoutMode, recognized);
+                recognizedBlocks = recognized;
+                ocrReused = false;
+            }
+            else
+            {
+                // Overlap cold connection setup with OCR when AutoTranslateAfterSelection was off or
+                // the user switched provider on the toolbar.
+                PreconnectGoogleInBackground(provider, cancellationToken);
+
+                var cloneStarted = Stopwatch.GetTimestamp();
+                ownedBitmap = requestCaptureWindow.CopySelectionBitmap();
+                Interlocked.Add(ref cloneMs, ElapsedMs(cloneStarted));
+                if (ownedBitmap is null)
+                {
+                    ShowNotice(
+                        LocalizationService.Get("S.Main.RecogniseFailedTitle"),
+                        LocalizationService.Get("S.Main.NoImageBody"));
+                    return;
+                }
+
+                _overlayWindow?.ShowProcessing(
+                    _lastSelPhysLeft,
+                    _lastSelPhysTop,
+                    _lastSelPhysWidth,
+                    _lastSelPhysHeight,
+                    LocalizationService.Get("S.Main.Translating"));
+                showedProcessing = true;
+
+                var stage = Stopwatch.GetTimestamp();
+                var recognized = await AppServices.Ocr.RecognizeAsync(
+                    ownedBitmap, req.SourceLang, cancellationToken, req.IsVerticalText, layoutMode);
+                ocrMs = ElapsedMs(stage);
+                if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
+                    return;
+
+                _ocrReuse.Remember(requestCaptureWindow, selRect, req.SourceLang, req.IsVerticalText, layoutMode, recognized);
+                recognizedBlocks = recognized;
+                ocrReused = false;
+            }
 
             _lastOcrBlocks = recognizedBlocks;
             if (_lastOcrBlocks.Count == 0)
             {
+                _backdropReuse.Clear();
                 requestToolbar?.SetTranslationState(false);
                 if (frameStillRestorable) requestCaptureWindow.RestoreSelectionEditing();
                 ShowNotice(
@@ -1168,18 +1295,24 @@ public partial class MainWindow : Window
             // Locked from here until the user asks for the box back; see above.
             frameStillRestorable = false;
 
-            _overlayWindow?.ShowProcessing(
-                _lastSelPhysLeft,
-                _lastSelPhysTop,
-                _lastSelPhysWidth,
-                _lastSelPhysHeight,
-                LocalizationService.Get("S.Main.Translating"));
+            // S1-08: only show processing here when OCR was reused (or speculative OCR finished
+            // before OnTranslateRequested), preserving unified "S.Main.Translating" text without
+            // clearing and re-measuring the indicator twice.
+            if (!showedProcessing)
+            {
+                _overlayWindow?.ShowProcessing(
+                    _lastSelPhysLeft,
+                    _lastSelPhysTop,
+                    _lastSelPhysWidth,
+                    _lastSelPhysHeight,
+                    LocalizationService.Get("S.Main.Translating"));
+            }
 
             // Recognition is available even while translation is still pending.
             _overlayWindow?.ShowOcrDebug(_lastOcrBlocks, _lastSelPhysLeft, _lastSelPhysTop);
 
-            // Start translation immediately once OCR finishes so color sampling and backdrop repair
-            // overlap with the network round-trip instead of delaying it.
+            // Start translation immediately once OCR finishes so pixel snapshotting, colour sampling,
+            // and backdrop repair overlap with the network round-trip in 3-way parallel.
             // 過濾數字與縮寫: the groups with nothing to translate are not asked for. Off, every
             // group is, in the list as it was read — see CaptureFilteredTranslation.
             var translateStarted = Stopwatch.GetTimestamp();
@@ -1201,77 +1334,123 @@ public partial class MainWindow : Window
                 }
             }
 
-            // Where every bubble goes and what colour it is, worked out now rather than after the
-            // translation: none of it depends on the text — see CaptureBubbleShapes. Placement has
-            // to come before the colours, because it decides the boxes the overlay will draw, and a
-            // colour sampled from a box that is about to be cut into four is the average of four
-            // backgrounds — the group box of a wrapped paragraph spans whatever the page put between
-            // its lines.
-            CaptureLayoutMode layoutMode;
-            CaptureBubbleShapes bubbles;
-            CaptureBubbleBackdrop? backdrop;
-            try
+            // Where every bubble goes and what colour it is, worked out alongside the translation:
+            // none of it depends on the translated text — see CaptureBubbleShapes.
+            var bubbles = new CaptureBubbleShapes(_lastOcrBlocks, layoutMode, req.IsVerticalText, req.TargetLang);
+            var shapes = bubbles.Shapes;
+            var previousColored = _lastColoredBlocks;
+            var previousVertical = _lastVerticalText;
+
+            bool allColorsReusable = true;
+            for (int i = 0; i < shapes.Count; i++)
             {
-                layoutMode = CaptureLayoutPolicy.ForApplication(req.LayoutMode);
-                bubbles = new CaptureBubbleShapes(_lastOcrBlocks, layoutMode, req.IsVerticalText, req.TargetLang);
-
-                // Re-use sampled colours from the previous overlay, but only where the block at that
-                // index is recognisably the same block. Re-translating after switching capture mode,
-                // re-drawing the selection, or simply letting the detector wobble all change how many
-                // boxes there are and where they sit, and a colour re-used across that lands a bubble
-                // in the colours of whatever used to be at its index — quietly, with nothing on screen
-                // to say the picture underneath was never looked at. Re-sampling costs a pass over the
-                // crop, next to nothing beside the OCR and the translation.
-                var previousVerticalText = _lastVerticalText;
-                var coloredShapes = bubbles.Shapes
-                    .Select((b, i) =>
-                    {
-                        if (SampledColorReuse.CanReuse(
-                                _lastColoredBlocks, i, b, req.IsVerticalText, previousVerticalText))
-                        {
-                            return b with
-                            {
-                                BackgroundColor = _lastColoredBlocks[i].BackgroundColor,
-                                TextColor       = _lastColoredBlocks[i].TextColor
-                            };
-                        }
-
-                        // A group off a tilted card is read from inside the card: its upright box and
-                        // the gaps between its upright lines are mostly the page beside it. A row on a
-                        // vertical page has its lines one above the other, as any paragraph across does.
-                        var (bg, fg) = b.Tilt is { } tilt
-                            ? SourceTextColorSampler.ForCaptureOverlay(workBitmap, tilt.SampleArea)
-                            : SourceTextColorSampler.ForCaptureOverlay(
-                                workBitmap, b.Bounds, b.SourceLineBounds, req.IsVerticalText && !b.RunsAcross);
-                        return b with { BackgroundColor = bg, TextColor = fg };
-                    })
-                    .ToList();
-                bubbles.Colour(coloredShapes);
-
-                // Off the UI thread, and alongside the translation rather than after it: this repairs the
-                // whole capture once, under the same boxes, for every bubble that is about to be drawn
-                // over it. Null on failure, and the overlay then paints flat colour. Awaited before this
-                // request is left, whatever happens, because it reads this request's copy of the crop.
-                var backdropTask = Task.Run(() =>
+                if (!SampledColorReuse.CanReuse(previousColored, i, shapes[i], req.IsVerticalText, previousVertical))
                 {
-                    var repairStarted = Stopwatch.GetTimestamp();
-                    var repaired = CaptureBubbleBackdrop.Create(workBitmap, coloredShapes, cancellationToken);
-                    backdropMs = ElapsedMs(repairStarted);
-                    return repaired;
-                }, cancellationToken);
-
-                backdrop = await backdropTask;
+                    allColorsReusable = false;
+                    break;
+                }
             }
-            catch
+
+            CaptureBubbleBackdrop? reusedBackdrop = null;
+            if (_backdropReuse.TryGet(requestCaptureWindow, selRect, req.SourceLang, req.IsVerticalText, layoutMode, out var cachedBackdrop)
+                && cachedBackdrop is not null)
             {
-                // The translation is left to the session's cancellation; what it throws is seen.
-                _ = translation.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
-                throw;
+                reusedBackdrop = cachedBackdrop;
+                backdropReused = true;
             }
 
-            var translated = await translation;
+            bool needPixels = !allColorsReusable || !backdropReused;
+            Bitmap? workBitmap = ownedBitmap ?? activeSpeculative?.Bitmap;
+            if (needPixels && workBitmap is null)
+            {
+                // Single crop acquired on demand — skipped completely when OCR, colours, and
+                // backdrop are all reused on a target-language or provider re-translate.
+                var cloneStarted = Stopwatch.GetTimestamp();
+                ownedBitmap = requestCaptureWindow.CopySelectionBitmap();
+                Interlocked.Add(ref cloneMs, ElapsedMs(cloneStarted));
+                workBitmap = ownedBitmap;
+            }
+
+            // Linked CTS allows fast-fail translation errors to cancel background backdrop/colour
+            // sampling immediately without waiting 50–250+ ms for inpainting to finish.
+            var auxCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var auxToken = auxCts.Token;
+
+            if (needPixels && workBitmap is not null)
+            {
+                var bitmapToSnapshot = workBitmap;
+                framePixelsTask = Task.Run(() =>
+                {
+                    auxToken.ThrowIfCancellationRequested();
+                    var snapshotStarted = Stopwatch.GetTimestamp();
+                    var pixels = CapturedFramePixels.FromBitmap(bitmapToSnapshot);
+                    Interlocked.Add(ref cloneMs, ElapsedMs(snapshotStarted));
+                    return pixels;
+                }, auxToken);
+            }
+
+            Task<List<TranslatedBlock>> colorSampleTask;
+            if (allColorsReusable)
+            {
+                colorSampleTask = Task.FromResult(ReuseSampledColors(shapes, previousColored));
+            }
+            else if (framePixelsTask is not null)
+            {
+                var pixelsTask = framePixelsTask;
+                colorSampleTask = Task.Run(async () =>
+                {
+                    var pixels = await pixelsTask.ConfigureAwait(false);
+                    auxToken.ThrowIfCancellationRequested();
+                    if (pixels is null)
+                        return [.. shapes];
+
+                    var colorStarted = Stopwatch.GetTimestamp();
+                    var sampled = SourceTextColorSampler.ForCaptureOverlay(
+                        pixels, shapes, req.IsVerticalText, previousColored, previousVertical, auxToken);
+                    Volatile.Write(ref colorSampleMs, ElapsedMs(colorStarted));
+                    return sampled;
+                }, auxToken);
+            }
+            else
+            {
+                colorSampleTask = Task.FromResult<List<TranslatedBlock>>([.. shapes]);
+            }
+
+            Task<CaptureBubbleBackdrop?> backdropTask;
+            if (backdropReused)
+            {
+                backdropTask = Task.FromResult(reusedBackdrop);
+            }
+            else if (framePixelsTask is not null)
+            {
+                var pixelsTask = framePixelsTask;
+                backdropTask = Task.Run(async () =>
+                {
+                    var pixels = await pixelsTask.ConfigureAwait(false);
+                    auxToken.ThrowIfCancellationRequested();
+                    if (pixels is null)
+                        return null;
+
+                    var repairStarted = Stopwatch.GetTimestamp();
+                    var repaired = CaptureBubbleBackdrop.Create(pixels, shapes, auxToken);
+                    Volatile.Write(ref backdropMs, ElapsedMs(repairStarted));
+                    return repaired;
+                }, auxToken);
+            }
+            else
+            {
+                backdropTask = Task.FromResult<CaptureBubbleBackdrop?>(null);
+            }
+
+            var (translated, coloredShapes, backdrop) = await CaptureTranslationCoordinator.AwaitWithFastFailAsync(
+                translation, colorSampleTask, backdropTask, auxCts, framePixelsTask);
+
             if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
                 return;
+
+            bubbles.Colour(coloredShapes);
+            if (!backdropReused && backdrop is not null)
+                _backdropReuse.Remember(requestCaptureWindow, selRect, req.SourceLang, req.IsVerticalText, layoutMode, backdrop);
 
             // One block per group again, the groups left out holding their own text. An answer
             // that does not line up with what was asked is taken as it came, unfiltered.
@@ -1284,21 +1463,35 @@ public partial class MainWindow : Window
             var final = translated.Taken || translated.Asked.Count == _lastOcrBlocks.Count
                 ? bubbles.Final(answer)
                 : null;
-            var coloredTranslated = final
-                ?? [.. OverlayPlacement.Place(answer, layoutMode, req.IsVerticalText, req.TargetLang)
-                    .Select(b =>
-                    {
-                        var (bg, fg) = b.Tilt is { } tilt
-                            ? SourceTextColorSampler.ForCaptureOverlay(workBitmap, tilt.SampleArea)
-                            : SourceTextColorSampler.ForCaptureOverlay(
-                                workBitmap, b.Bounds, b.SourceLineBounds, req.IsVerticalText && !b.RunsAcross);
-                        return b with { BackgroundColor = bg, TextColor = fg };
-                    })];
+            List<TranslatedBlock> coloredTranslated;
+            if (final is not null)
+            {
+                coloredTranslated = final;
+            }
+            else
+            {
+                var placedFallback = OverlayPlacement.Place(answer, layoutMode, req.IsVerticalText, req.TargetLang);
+                var fallbackPixels = framePixelsTask is { IsCompletedSuccessfully: true }
+                    ? framePixelsTask.Result
+                    : null;
+                if (fallbackPixels is null)
+                {
+                    workBitmap ??= (ownedBitmap = requestCaptureWindow.CopySelectionBitmap());
+                    if (workBitmap is not null)
+                        fallbackPixels = CapturedFramePixels.FromBitmap(workBitmap);
+                }
+                coloredTranslated = fallbackPixels is not null
+                    ? SourceTextColorSampler.ForCaptureOverlay(
+                        fallbackPixels, placedFallback, req.IsVerticalText, cancellationToken: cancellationToken)
+                    : placedFallback;
+            }
 
             _lastColoredBlocks = coloredTranslated;
             _lastVerticalText = req.IsVerticalText;
             _lastTargetLang = req.TargetLang;
             _lastBackdrop = backdrop;
+
+            var showOverlayStarted = Stopwatch.GetTimestamp();
             ShowOverlay(
                 coloredTranslated,
                 _lastOcrBlocks,
@@ -1310,6 +1503,10 @@ public partial class MainWindow : Window
                 req.TargetLang,
                 req.IsVerticalText,
                 backdrop);
+            showOverlayMs = ElapsedMs(showOverlayStarted);
+            layoutMs = _overlayWindow?.LastBuildLayoutMs ?? 0;
+            plateMs = _overlayWindow?.LastBuildPlateMs ?? 0;
+
             // Kept only where the bubbles were cut from those shapes: the switch redraws them from
             // the same shapes, and a fallback placement has none to redraw from.
             _captureFilter = final is null ? null : filtered;
@@ -1324,12 +1521,19 @@ public partial class MainWindow : Window
                     LocalizationService.Get("S.Main.TranslateFailedTitle"),
                     LocalizationService.Get("S.Error.NotTranslated"));
 
+            int logWidth = workBitmap?.Width ?? Math.Max(0, (int)Math.Round(selRect.Width));
+            int logHeight = workBitmap?.Height ?? Math.Max(0, (int)Math.Round(selRect.Height));
+
             // Sizes and times only, never the text: this is Info, in every diagnostic bundle.
-            // The backdrop runs alongside the translation, so the two times overlap.
+            // Colour sampling and backdrop repair run in parallel alongside the translation, so those times overlap.
             Log.Info("Capture translation done in {Total} ms: {Provider}, {Width}x{Height}, {Blocks} blocks, " +
-                     "ocr {Ocr} ms{Reused:l}, translate {Translate} ms, backdrop {Backdrop} ms",
-                ElapsedMs(started), provider, workBitmap.Width, workBitmap.Height, _lastOcrBlocks.Count,
-                ocrMs, ocrReused ? " (reused)" : "", translateMs, backdropMs);
+                     "enterOverlay {EnterOverlay} ms, clone {Clone} ms, ocr {Ocr} ms{Reused:l}, " +
+                     "translate {Translate} ms, colorSample {ColorSample} ms, backdrop {Backdrop} ms{BackdropReused:l}, " +
+                     "showOverlay {ShowOverlay} ms (layout {Layout} ms, plate {Plate} ms)",
+                ElapsedMs(started), provider, logWidth, logHeight, _lastOcrBlocks.Count,
+                enterOverlayMs, Volatile.Read(ref cloneMs), ocrMs, ocrReused ? " (reused)" : "",
+                translateMs, Volatile.Read(ref colorSampleMs), Volatile.Read(ref backdropMs), backdropReused ? " (reused)" : "",
+                showOverlayMs, layoutMs, plateMs);
         }
         // The session was torn down (Esc, re-capture, toolbar close) while this was in flight.
         // Expected and user-initiated — it must stay completely silent, with no error toast.
@@ -1378,6 +1582,10 @@ public partial class MainWindow : Window
         }
         finally
         {
+            speculative?.Abandon();
+            DisposeBitmapAfter(ownedBitmap, framePixelsTask);
+            activeSpeculative?.CompleteConsumer(framePixelsTask);
+
             if (IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
             {
                 _overlayWindow?.RestoreIdle(_lastColoredBlocks.Count > 0);
@@ -1521,6 +1729,16 @@ public partial class MainWindow : Window
     private void RestoreCaptureResult(CaptureResult held, ScreenCaptureWindow captureWindow, ToolbarWindow? toolbar)
     {
         PutCaptureResult(held);
+        if (held.Backdrop is not null && held.FilterRequest is { } heldReq)
+        {
+            _backdropReuse.Remember(
+                captureWindow,
+                captureWindow.Selection,
+                held.SourceLang,
+                held.VerticalText,
+                CaptureLayoutPolicy.ForApplication(heldReq.LayoutMode),
+                held.Backdrop);
+        }
         _lastSelPhysLeft   = captureWindow.Selection.Left;
         _lastSelPhysTop    = captureWindow.Selection.Top;
         _lastSelPhysWidth  = captureWindow.Selection.Width;
@@ -1579,19 +1797,166 @@ public partial class MainWindow : Window
     /// </summary>
     private void ShowFilteredGroups()
     {
+        var debug = SettingsService.Instance.Current.OcrDebug;
+        if (!debug.ShowGroupBoxes && !debug.ShowLineBoxes)
+            return;
+
+        if (_overlayWindow is not { } overlay)
+            return;
+
         var state = _captureFilter;
         var filtered = state is null
             ? new HashSet<int>()
             : Enumerable.Range(0, state.Source.Count).Where(state.IsLeftOut).ToHashSet();
         // The bar as it is now, for the legend to keep clear of.
         var bar = _toolbarWindow is { IsLoaded: true } toolbar ? toolbar.VisiblePhysicalBounds().Visible : System.Windows.Rect.Empty;
-        _overlayWindow?.SetFilteredGroups(state?.Source, filtered, bar);
+        overlay.SetFilteredGroups(state?.Source, filtered, bar);
     }
 
-    // Deep copy of a capture crop, owned by the caller. Clone(Rectangle, PixelFormat) allocates a
-    // fresh GDI+ bitmap and copies the pixels, so the copy stays valid after the source is disposed.
-    private static Bitmap ClonePixels(Bitmap source) =>
-        source.Clone(new Rectangle(0, 0, source.Width, source.Height), source.PixelFormat);
+    private static List<TranslatedBlock> ReuseSampledColors(
+        IReadOnlyList<TranslatedBlock> shapes,
+        IReadOnlyList<TranslatedBlock> previousColored)
+    {
+        var reused = new List<TranslatedBlock>(shapes.Count);
+        for (int i = 0; i < shapes.Count; i++)
+        {
+            reused.Add(shapes[i] with
+            {
+                BackgroundColor = previousColored[i].BackgroundColor,
+                TextColor = previousColored[i].TextColor,
+            });
+        }
+        return reused;
+    }
+
+    private static void DisposeBitmapAfter(Bitmap? bitmap, Task? readerTask)
+    {
+        if (bitmap is null) return;
+        if (readerTask is null || readerTask.IsCompleted)
+        {
+            bitmap.Dispose();
+            return;
+        }
+
+        _ = readerTask.ContinueWith(
+            static (t, state) =>
+            {
+                _ = t.Exception;
+                ((Bitmap)state!).Dispose();
+            },
+            bitmap,
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    private SpeculativeOcrRun? TakeSpeculativeOcr()
+    {
+        var run = _speculativeOcr;
+        _speculativeOcr = null;
+        return run;
+    }
+
+    private void ClearSpeculativeOcr() => TakeSpeculativeOcr()?.Abandon();
+
+    private sealed class SpeculativeOcrRun
+    {
+        private int _disposed;
+
+        public ScreenCaptureWindow CaptureWindow { get; }
+        public System.Windows.Rect Region { get; }
+        public string NormalizedSourceLang { get; }
+        public bool VerticalText { get; }
+        public CaptureLayoutMode LayoutMode { get; }
+        public Bitmap Bitmap { get; }
+        public CancellationTokenSource Cts { get; }
+        public Task<List<OcrTextBlock>> Task { get; }
+        public long StartedAt { get; }
+        public long OcrStartedAt { get; }
+        public long CloneMs { get; }
+
+        public SpeculativeOcrRun(
+            ScreenCaptureWindow captureWindow,
+            System.Windows.Rect region,
+            string sourceLang,
+            bool verticalText,
+            CaptureLayoutMode layoutMode,
+            Bitmap bitmap,
+            CancellationToken sessionToken,
+            long startedAt,
+            long cloneMs)
+        {
+            CaptureWindow = captureWindow;
+            Region = region;
+            NormalizedSourceLang = OcrLanguageRouter.Normalize(sourceLang);
+            VerticalText = verticalText;
+            LayoutMode = layoutMode;
+            Bitmap = bitmap;
+            StartedAt = startedAt;
+            CloneMs = cloneMs;
+            Cts = CancellationTokenSource.CreateLinkedTokenSource(sessionToken);
+            OcrStartedAt = Stopwatch.GetTimestamp();
+            var token = Cts.Token;
+            Task = System.Threading.Tasks.Task.Run(
+                () => AppServices.Ocr.RecognizeAsync(bitmap, sourceLang, token, verticalText, layoutMode),
+                token);
+        }
+
+        public bool Matches(
+            ScreenCaptureWindow captureWindow,
+            System.Windows.Rect region,
+            string sourceLang,
+            bool verticalText,
+            CaptureLayoutMode layoutMode) =>
+            ReferenceEquals(CaptureWindow, captureWindow) &&
+            Region == region &&
+            NormalizedSourceLang == OcrLanguageRouter.Normalize(sourceLang) &&
+            VerticalText == verticalText &&
+            (VerticalText || LayoutMode == layoutMode);
+
+        public void Abandon() => DisposeAfter(additionalReaderTask: null, cancelFirst: true);
+
+        public void CompleteConsumer(Task? additionalReaderTask) =>
+            DisposeAfter(additionalReaderTask, cancelFirst: !Task.IsCompleted);
+
+        private void DisposeAfter(Task? additionalReaderTask, bool cancelFirst)
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                return;
+
+            if (cancelFirst)
+            {
+                try { Cts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+
+            Task barrier = additionalReaderTask is null
+                ? Task
+                : System.Threading.Tasks.Task.WhenAll(Task, additionalReaderTask);
+
+            if (barrier.IsCompleted)
+            {
+                _ = Task.Exception;
+                if (additionalReaderTask is not null) _ = additionalReaderTask.Exception;
+                Bitmap.Dispose();
+                Cts.Dispose();
+                return;
+            }
+
+            _ = barrier.ContinueWith(
+                static (t, state) =>
+                {
+                    _ = t.Exception;
+                    var self = (SpeculativeOcrRun)state!;
+                    self.Bitmap.Dispose();
+                    self.Cts.Dispose();
+                },
+                this,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+    }
 
     private static void PreconnectGoogleInBackground(Models.TranslationProvider provider, CancellationToken cancellationToken)
     {
@@ -1627,7 +1992,7 @@ public partial class MainWindow : Window
     /// </returns>
     private async Task<(List<OcrTextBlock> Blocks, bool Reused)?> RecognizeCropAsync(
         ScreenCaptureWindow captureWindow,
-        Bitmap workBitmap,
+        Func<Bitmap?> acquireBitmap,
         string sourceLang,
         bool verticalText,
         CaptureLayoutMode requestedLayout,
@@ -1642,6 +2007,10 @@ public partial class MainWindow : Window
             Log.Debug("Re-using the last recognition of this crop ({Count} blocks)", reused.Count);
             return (reused, true);
         }
+
+        using var workBitmap = acquireBitmap();
+        if (workBitmap is null)
+            return null;
 
         _overlayWindow?.ShowProcessing(
             _lastSelPhysLeft,
@@ -1710,11 +2079,11 @@ public partial class MainWindow : Window
             _lastSelPhysHeight = requestCaptureWindow.Selection.Height;
             selRect = requestCaptureWindow.Selection;
 
-            using var workBitmap = ClonePixels(requestCaptureWindow.CroppedBitmap!);
+            ClearSpeculativeOcr();
 
             var recognition = await RecognizeCropAsync(
                 requestCaptureWindow,
-                workBitmap,
+                requestCaptureWindow.CopySelectionBitmap,
                 req.SourceLang,
                 req.IsVerticalText,
                 req.LayoutMode,
@@ -1964,6 +2333,10 @@ public partial class MainWindow : Window
         DisposeSessionHooks();
         CancelSession();
         _ocrReuse.Clear();
+        _backdropReuse.Clear();
+        _lastBackdrop = null;
+        ClearSpeculativeOcr();
+        _pendingEnterOverlayMs = 0;
         _reframe.Clear();
 
         // A voice reading a selection that is no longer on screen has nothing left to be about, and

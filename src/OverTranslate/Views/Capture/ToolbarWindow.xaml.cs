@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
@@ -158,16 +159,67 @@ public partial class ToolbarWindow : Window
         InitializeLabels();
     }
 
+    static ToolbarWindow()
+    {
+        LocalizationService.LanguageChanged += (_, _) => ClearSelectorWidthCache();
+    }
+
+    private readonly record struct SelectorFontKey(
+        string FontFamilySource,
+        System.Windows.FontStyle FontStyle,
+        FontWeight FontWeight,
+        FontStretch FontStretch,
+        double FontSize);
+
+    private readonly record struct LanguageWidthCacheKey(
+        string UiLanguage,
+        string CultureName,
+        double Dpi,
+        SelectorFontKey SrcFont,
+        SelectorFontKey TgtFont);
+
+    private readonly record struct ProviderWidthCacheKey(
+        string UiLanguage,
+        string CultureName,
+        double Dpi,
+        SelectorFontKey ProviderFont,
+        int ShowableProviderMask);
+
+    private const int MaxCachedSelectorWidths = 64;
+
+    private static readonly ConcurrentDictionary<LanguageWidthCacheKey, (double SrcWidth, double TgtWidth)> LanguageSelectorWidthCache = new();
+    private static readonly ConcurrentDictionary<ProviderWidthCacheKey, double> ProviderSelectorWidthCache = new();
+    private static int _selectorWidthMeasureCount;
+
+    internal static int SelectorWidthMeasureCount => Volatile.Read(ref _selectorWidthMeasureCount);
+
+    internal static void ClearSelectorWidthCache()
+    {
+        LanguageSelectorWidthCache.Clear();
+        ProviderSelectorWidthCache.Clear();
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        PositionNearSelection();
+        double dpiBefore = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var placed = PositionNearSelection();
+        double dpiAfter = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
-        // Re-applied once the window has landed: crossing to a monitor at another scale makes WPF
-        // resize the window and Windows offer a replacement position, either of which moves the
-        // edge just aligned to the selection. Same inputs, so it is a no-op on a uniform desktop.
-        Dispatcher.BeginInvoke(new Action(PositionNearSelection), DispatcherPriority.Loaded);
+        // Re-applied once the window has landed only when crossing to a monitor at another DPI
+        // scale (or when the initial layout had not yet resolved actual dimensions): crossing DPI
+        // makes WPF resize the window and Windows offer a replacement position, whereas on a
+        // uniform desktop the first placement already landed cleanly.
+        if (NeedsPostLoadReposition(dpiBefore, dpiAfter, placed.Scale, placed.ActualWidth, placed.ActualHeight))
+            Dispatcher.BeginInvoke(new Action(() => PositionNearSelection()), DispatcherPriority.Loaded);
     }
+
+    internal static bool NeedsPostLoadReposition(
+        double dpiBefore, double dpiAfter, double targetScale, double actualWidth, double actualHeight) =>
+        Math.Abs(dpiBefore - targetScale) > 1e-4 ||
+        Math.Abs(dpiAfter - targetScale) > 1e-4 ||
+        actualWidth <= 0 ||
+        actualHeight <= 0;
 
     /// <summary>
     /// Re-anchors the toolbar to the selection after the user has moved or resized it.
@@ -191,7 +243,9 @@ public partial class ToolbarWindow : Window
         if (IsLoaded) PositionNearSelection();
     }
 
-    private void PositionNearSelection()
+    private readonly record struct PlacementSnapshot(double Scale, double ActualWidth, double ActualHeight);
+
+    private PlacementSnapshot PositionNearSelection()
     {
         UpdateLayout();
 
@@ -209,8 +263,10 @@ public partial class ToolbarWindow : Window
         // low), and moving it to avoid that would move the row the user is pressing.
         double footer = MangaFooter.Visibility == Visibility.Visible
             ? 0 : MangaFooter.Height + MangaFooter.Margin.Top;
-        double tbW = (ActualWidth  > 0 ? ActualWidth  : 1090) * scale;
-        double tbH = ((ActualHeight > 0 ? ActualHeight : 88) + footer) * scale;
+        double actualWidth = ActualWidth;
+        double actualHeight = ActualHeight;
+        double tbW = (actualWidth  > 0 ? actualWidth  : 1090) * scale;
+        double tbH = ((actualHeight > 0 ? actualHeight : 88) + footer) * scale;
 
         var wa = System.Windows.Forms.Screen
             .FromPoint(new System.Drawing.Point(centreX, centreY)).WorkingArea;
@@ -237,6 +293,7 @@ public partial class ToolbarWindow : Window
         _labelsPreferAbove = top == yAbove;
 
         ScreenGeometry.MoveToPhysical(this, (int)Math.Round(left), (int)Math.Round(top));
+        return new PlacementSnapshot(scale, actualWidth, actualHeight);
     }
 
     private readonly global::OverTranslate.Controls.OcrSourcePicker _sourcePicker;
@@ -667,28 +724,107 @@ public partial class ToolbarWindow : Window
     private void SizeSelectorsToClosedLabels()
     {
         double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        string uiLanguage = LocalizationService.Current;
+        string cultureName = CultureInfo.CurrentUICulture.Name;
 
-        SrcLangBox.Width  = ClosedWidth(SrcLangBox, LanguageData.OcrSourceLanguages.Select(l => l.ShortName));
-        TgtLangBox.Width  = ClosedWidth(TgtLangBox, LanguageData.TargetLanguages.Select(l => l.ShortName));
-        ProviderBox.Width = ClosedWidth(ProviderBox, OverTranslate.Controls.ProviderPicker.ShowableItems(ProviderBox).Select(p => p.ShortName));
+        var (srcWidth, tgtWidth) = GetOrMeasureLanguageSelectorWidths(
+            uiLanguage, cultureName, dpi, SrcLangBox, TgtLangBox);
+        SrcLangBox.Width = srcWidth;
+        TgtLangBox.Width = tgtWidth;
 
-        double ClosedWidth(System.Windows.Controls.ComboBox box, IEnumerable<string> labels)
+        var showableProviders = OverTranslate.Controls.ProviderPicker.ShowableItems(ProviderBox).ToList();
+        ProviderBox.Width = GetOrMeasureProviderSelectorWidth(
+            uiLanguage, cultureName, dpi, ProviderBox, showableProviders);
+    }
+
+    internal static (double SrcWidth, double TgtWidth) GetOrMeasureLanguageSelectorWidths(
+        string uiLanguage,
+        string cultureName,
+        double dpi,
+        System.Windows.Controls.ComboBox srcBox,
+        System.Windows.Controls.ComboBox tgtBox)
+    {
+        var langKey = new LanguageWidthCacheKey(
+            uiLanguage,
+            cultureName,
+            dpi,
+            FontKeyOf(srcBox),
+            FontKeyOf(tgtBox));
+
+        if (!LanguageSelectorWidthCache.TryGetValue(langKey, out var langWidths))
         {
-            var typeface = new Typeface(box.FontFamily, box.FontStyle, box.FontWeight, box.FontStretch);
-            double widest = labels.Max(label => new FormattedText(
+            if (LanguageSelectorWidthCache.Count >= MaxCachedSelectorWidths)
+                LanguageSelectorWidthCache.Clear();
+
+            langWidths = (
+                MeasureClosedWidth(srcBox, LanguageData.OcrSourceLanguages.Select(l => l.ShortName), dpi),
+                MeasureClosedWidth(tgtBox, LanguageData.TargetLanguages.Select(l => l.ShortName), dpi));
+            LanguageSelectorWidthCache[langKey] = langWidths;
+            Interlocked.Increment(ref _selectorWidthMeasureCount);
+        }
+
+        return langWidths;
+    }
+
+    internal static double GetOrMeasureProviderSelectorWidth(
+        string uiLanguage,
+        string cultureName,
+        double dpi,
+        System.Windows.Controls.ComboBox providerBox,
+        IReadOnlyList<ProviderItem> showableProviders)
+    {
+        int providerMask = 0;
+        for (int i = 0; i < showableProviders.Count; i++)
+            providerMask |= 1 << (int)showableProviders[i].Provider;
+
+        var providerKey = new ProviderWidthCacheKey(
+            uiLanguage,
+            cultureName,
+            dpi,
+            FontKeyOf(providerBox),
+            providerMask);
+
+        if (!ProviderSelectorWidthCache.TryGetValue(providerKey, out var providerWidth))
+        {
+            if (ProviderSelectorWidthCache.Count >= MaxCachedSelectorWidths)
+                ProviderSelectorWidthCache.Clear();
+
+            providerWidth = MeasureClosedWidth(providerBox, showableProviders.Select(p => p.ShortName), dpi);
+            ProviderSelectorWidthCache[providerKey] = providerWidth;
+            Interlocked.Increment(ref _selectorWidthMeasureCount);
+        }
+
+        return providerWidth;
+    }
+
+    private static SelectorFontKey FontKeyOf(System.Windows.Controls.ComboBox box) => new(
+        box.FontFamily?.Source ?? "",
+        box.FontStyle,
+        box.FontWeight,
+        box.FontStretch,
+        box.FontSize);
+
+    private static double MeasureClosedWidth(System.Windows.Controls.ComboBox box, IEnumerable<string> labels, double dpi)
+    {
+        var typeface = new Typeface(box.FontFamily, box.FontStyle, box.FontWeight, box.FontStretch);
+        double widest = 0;
+        foreach (var label in labels)
+        {
+            double w = new FormattedText(
                 label,
                 CultureInfo.CurrentUICulture,
                 System.Windows.FlowDirection.LeftToRight,
                 typeface,
                 box.FontSize,
                 System.Windows.Media.Brushes.Black,
-                dpi).WidthIncludingTrailingWhitespace);
-
-            // The label sits in ModernComboBox's ContentSite, inset 9 on the left and 28 on the
-            // right to clear the arrow, inside a 1px border either side. The last pixel is for
-            // rounding: half a pixel short is a whole character replaced by an ellipsis.
-            return Math.Min(Math.Ceiling(widest) + 9 + 28 + 2 + 1, MaxSelectorWidth);
+                dpi).WidthIncludingTrailingWhitespace;
+            if (w > widest) widest = w;
         }
+
+        // The label sits in ModernComboBox's ContentSite, inset 9 on the left and 28 on the
+        // right to clear the arrow, inside a 1px border either side. The last pixel is for
+        // rounding: half a pixel short is a whole character replaced by an ellipsis.
+        return Math.Min(Math.Ceiling(widest) + 9 + 28 + 2 + 1, MaxSelectorWidth);
     }
 
     private void SyncDebugSwitches(object? sender, EventArgs e)

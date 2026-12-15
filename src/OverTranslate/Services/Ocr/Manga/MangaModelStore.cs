@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -91,12 +92,33 @@ internal sealed class MangaModelStore
     private const string ReadyMarker = "verified.json";
     private const int Attempts = 3;
 
+    // Per-directory mutation generations: lets multiple MangaModelStore instances pointed at the
+    // same folder invalidate one another immediately while keeping distinct temp directories isolated.
+    private static readonly ConcurrentDictionary<string, long> PathMutationVersions =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private readonly HttpClient _http;
     private readonly object _sync = new();
     private CancellationTokenSource? _download;
     // While downloading: how many bytes each file still to fetch will take over the wire. The
     // runtime's is its inflated size until the package has been looked into.
     private Dictionary<MangaModelFile, long>? _transfers;
+
+    // Cached idle disk state (guarded by _sync). Cleared on every mutation path and cross-checked
+    // against PathMutationVersions so distinct roots or sibling instances never observe stale state.
+    private bool _hasCachedIdleState;
+    private MangaModelState _cachedIdleState;
+    private bool _hasCachedOtherVersion;
+    private bool _cachedOtherVersion;
+    private long _cachedRootVersion = -1;
+    private long _cachedRuntimeVersion = -1;
+    private string? _cachedRoot;
+    private string? _cachedRuntimeRoot;
+    private int _diskProbeCount;
+
+    internal int DiskProbeCount => Volatile.Read(ref _diskProbeCount);
+
+    internal long MutationStamp => GetPathVersion(Root) + GetPathVersion(RuntimeRoot);
 
     /// <param name="runtimeRoot">Where the DirectML runtime's version folders go; needed when the manifest has one.</param>
     internal MangaModelStore(
@@ -144,14 +166,52 @@ internal sealed class MangaModelStore
     /// </summary>
     internal void Relocate(string root, string? runtimeRoot)
     {
+        string oldRoot;
+        string? oldRuntimeRoot;
         lock (_sync)
         {
             if (_download is not null) throw new InvalidOperationException("downloading");
+            oldRoot = Root;
+            oldRuntimeRoot = RuntimeRoot;
             Root = root;
             if (RuntimeRoot is not null) RuntimeRoot = runtimeRoot ?? throw new ArgumentNullException(nameof(runtimeRoot));
+            _hasCachedIdleState = false;
+            _hasCachedOtherVersion = false;
         }
 
+        BumpPathVersion(oldRoot);
+        BumpPathVersion(oldRuntimeRoot);
+        BumpPathVersion(Root);
+        BumpPathVersion(RuntimeRoot);
         RaiseChanged();
+    }
+
+    internal void InvalidateCache()
+    {
+        string root;
+        string? runtimeRoot;
+        lock (_sync)
+        {
+            root = Root;
+            runtimeRoot = RuntimeRoot;
+            _hasCachedIdleState = false;
+            _hasCachedOtherVersion = false;
+        }
+
+        BumpPathVersion(root);
+        BumpPathVersion(runtimeRoot);
+    }
+
+    private static string NormalizePathKey(string path) =>
+        Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private static long GetPathVersion(string? path) =>
+        path is null ? 0 : PathMutationVersions.GetValueOrDefault(NormalizePathKey(path));
+
+    private static void BumpPathVersion(string? path)
+    {
+        if (path is null) return;
+        PathMutationVersions.AddOrUpdate(NormalizePathKey(path), 1, static (_, v) => v + 1);
     }
 
     internal string? Folder => Manifest is null ? null : Path.Combine(Root, "v" + Manifest.Version);
@@ -223,9 +283,56 @@ internal sealed class MangaModelStore
         get
         {
             if (Manifest is null) return MangaModelState.Unavailable;
+
+            string root;
+            string? runtimeRoot;
             lock (_sync)
+            {
                 if (_download is not null) return MangaModelState.Downloading;
-            return IsComplete() ? MangaModelState.Ready : MangaModelState.NotDownloaded;
+                root = Root;
+                runtimeRoot = RuntimeRoot;
+                long rootVer = GetPathVersion(root);
+                long runtimeVer = GetPathVersion(runtimeRoot);
+                if (_hasCachedIdleState &&
+                    _cachedRootVersion == rootVer &&
+                    _cachedRuntimeVersion == runtimeVer &&
+                    string.Equals(_cachedRoot, root, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_cachedRuntimeRoot, runtimeRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    return _cachedIdleState;
+                }
+            }
+
+            long beforeRootVer = GetPathVersion(root);
+            long beforeRuntimeVer = GetPathVersion(runtimeRoot);
+            Interlocked.Increment(ref _diskProbeCount);
+            var computed = IsComplete(root, runtimeRoot) ? MangaModelState.Ready : MangaModelState.NotDownloaded;
+
+            lock (_sync)
+            {
+                if (_download is not null) return MangaModelState.Downloading;
+                if (GetPathVersion(root) == beforeRootVer &&
+                    GetPathVersion(runtimeRoot) == beforeRuntimeVer &&
+                    string.Equals(Root, root, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(RuntimeRoot, runtimeRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_cachedRootVersion != beforeRootVer ||
+                        _cachedRuntimeVersion != beforeRuntimeVer ||
+                        !string.Equals(_cachedRoot, root, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(_cachedRuntimeRoot, runtimeRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _hasCachedOtherVersion = false;
+                        _cachedRootVersion = beforeRootVer;
+                        _cachedRuntimeVersion = beforeRuntimeVer;
+                        _cachedRoot = root;
+                        _cachedRuntimeRoot = runtimeRoot;
+                    }
+                    _cachedIdleState = computed;
+                    _hasCachedIdleState = true;
+                }
+            }
+
+            return computed;
         }
     }
 
@@ -245,17 +352,73 @@ internal sealed class MangaModelStore
     {
         get
         {
-            if (Manifest is null || State != MangaModelState.NotDownloaded || !Directory.Exists(Root)) return false;
-            try
+            if (Manifest is null || State != MangaModelState.NotDownloaded) return false;
+
+            string root;
+            string? runtimeRoot;
+            lock (_sync)
             {
-                return Directory.EnumerateDirectories(Root).Any(folder =>
-                    !string.Equals(Path.GetFullPath(folder), Path.GetFullPath(Folder!), StringComparison.OrdinalIgnoreCase) &&
-                    IsCompleteOtherVersion(folder));
+                if (_download is not null) return false;
+                root = Root;
+                runtimeRoot = RuntimeRoot;
+                long rootVer = GetPathVersion(root);
+                long runtimeVer = GetPathVersion(runtimeRoot);
+                if (_hasCachedOtherVersion &&
+                    _cachedRootVersion == rootVer &&
+                    _cachedRuntimeVersion == runtimeVer &&
+                    string.Equals(_cachedRoot, root, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_cachedRuntimeRoot, runtimeRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    return _cachedOtherVersion;
+                }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+            long beforeRootVer = GetPathVersion(root);
+            long beforeRuntimeVer = GetPathVersion(runtimeRoot);
+            Interlocked.Increment(ref _diskProbeCount);
+            bool hasOther = ComputeHasOtherVersion(root, Path.Combine(root, "v" + Manifest.Version));
+
+            lock (_sync)
             {
-                return false;
+                if (_download is not null) return false;
+                if (GetPathVersion(root) == beforeRootVer &&
+                    GetPathVersion(runtimeRoot) == beforeRuntimeVer &&
+                    string.Equals(Root, root, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(RuntimeRoot, runtimeRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (_cachedRootVersion != beforeRootVer ||
+                        _cachedRuntimeVersion != beforeRuntimeVer ||
+                        !string.Equals(_cachedRoot, root, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(_cachedRuntimeRoot, runtimeRoot, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _hasCachedIdleState = false;
+                        _cachedRootVersion = beforeRootVer;
+                        _cachedRuntimeVersion = beforeRuntimeVer;
+                        _cachedRoot = root;
+                        _cachedRuntimeRoot = runtimeRoot;
+                    }
+                    _cachedOtherVersion = hasOther;
+                    _hasCachedOtherVersion = true;
+                }
             }
+
+            return hasOther;
+        }
+    }
+
+    private static bool ComputeHasOtherVersion(string root, string currentFolder)
+    {
+        if (!Directory.Exists(root)) return false;
+        try
+        {
+            var currentFull = Path.GetFullPath(currentFolder);
+            return Directory.EnumerateDirectories(root).Any(folder =>
+                !string.Equals(Path.GetFullPath(folder), currentFull, StringComparison.OrdinalIgnoreCase) &&
+                IsCompleteOtherVersion(folder));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
@@ -286,9 +449,9 @@ internal sealed class MangaModelStore
         Path.Combine(Folder ?? throw new InvalidOperationException("no manga model manifest"),
             Manifest!.File(role).Name);
 
-    private bool IsComplete() =>
-        IsComplete(Folder!, Manifest!) &&
-        (Manifest!.DirectMl is not { } runtime || IsComplete(RuntimeFolder!, runtime));
+    private bool IsComplete(string root, string? runtimeRoot) =>
+        IsComplete(Path.Combine(root, "v" + Manifest!.Version), Manifest!) &&
+        (Manifest!.DirectMl is not { } runtime || IsComplete(Path.Combine(runtimeRoot!, runtime.Version), runtime));
 
     // The marker is written after every hash was checked; the sizes are asked again because a file
     // can be deleted or truncated by hand afterwards, and hashing 355MB on every question is not free.
@@ -327,8 +490,12 @@ internal sealed class MangaModelStore
         {
             if (_download is not null) throw new InvalidOperationException("already downloading");
             _download = download = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _hasCachedIdleState = false;
+            _hasCachedOtherVersion = false;
         }
 
+        BumpPathVersion(Root);
+        BumpPathVersion(RuntimeRoot);
         DownloadedBytes = 0;
         RaiseChanged();
         var folder = Folder!;
@@ -403,7 +570,11 @@ internal sealed class MangaModelStore
             {
                 _download = null;
                 _transfers = null;
+                _hasCachedIdleState = false;
+                _hasCachedOtherVersion = false;
             }
+            BumpPathVersion(Root);
+            BumpPathVersion(RuntimeRoot);
             download.Dispose();
             RaiseChanged();
         }
@@ -426,6 +597,7 @@ internal sealed class MangaModelStore
 
         if (Directory.Exists(Root))
             Directory.Delete(Root, recursive: true);
+        InvalidateCache();
         RaiseChanged();
     }
 
@@ -440,20 +612,28 @@ internal sealed class MangaModelStore
         if (Manifest is null) return;
         lock (_sync)
             if (_download is not null) return;
+        bool mutated = false;
         if (Directory.Exists(Folder) && !IsComplete(Folder!, Manifest))
         {
             Log.Info("Removing the unfinished manga model download in {Folder}", Folder);
             DeleteFolder(Folder!);
+            mutated = true;
         }
 
-        if (Manifest.DirectMl is not { } runtime || !Directory.Exists(RuntimeRoot)) return;
-        if (Directory.Exists(RuntimeFolder) && !IsComplete(RuntimeFolder!, runtime))
+        if (Manifest.DirectMl is { } runtime && Directory.Exists(RuntimeRoot))
         {
-            Log.Info("Removing the unfinished DirectML download in {Folder}", RuntimeFolder);
-            DeleteFolder(RuntimeFolder!);
+            if (Directory.Exists(RuntimeFolder) && !IsComplete(RuntimeFolder!, runtime))
+            {
+                Log.Info("Removing the unfinished DirectML download in {Folder}", RuntimeFolder);
+                DeleteFolder(RuntimeFolder!);
+                mutated = true;
+            }
+
+            RemoveOtherRuntimeVersions();
         }
 
-        RemoveOtherRuntimeVersions();
+        if (mutated)
+            InvalidateCache();
     }
 
     /// <summary>

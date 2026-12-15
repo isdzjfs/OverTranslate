@@ -27,6 +27,21 @@ public sealed class MangaModelHintText : TextBlock
 {
     private bool _vertical;
     private string? _sourceLanguage;
+    private bool _hasRendered;
+    private RenderKey _lastRenderKey;
+
+    private readonly record struct RenderKey(
+        bool Vertical,
+        string? SourceLanguage,
+        bool CollapsesWhenHidden,
+        bool FollowsCaptureHintSwitch,
+        bool ForRealtimePage,
+        bool ShowModelHint,
+        string UiLanguage,
+        int OptionsVersion,
+        long StoreMutationStamp);
+
+    internal int RenderCount { get; private set; }
 
     public MangaModelHintText()
     {
@@ -41,7 +56,7 @@ public sealed class MangaModelHintText : TextBlock
         {
             MangaModelOptions.Changed += OnChanged;
             LocalizationService.LanguageChanged += OnChanged;
-            Render();
+            RenderIfChanged();
         };
         Unloaded += (_, _) =>
         {
@@ -74,7 +89,7 @@ public sealed class MangaModelHintText : TextBlock
     {
         _vertical = vertical;
         _sourceLanguage = sourceLanguage;
-        Render();
+        RenderIfChanged();
     }
 
     /// <summary>The hint now showing; for tests and the probe.</summary>
@@ -82,8 +97,33 @@ public sealed class MangaModelHintText : TextBlock
 
     private void OnChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(Render, DispatcherPriority.Background);
 
-    private void Render()
+    private RenderKey CurrentRenderKey() => new(
+        _vertical,
+        _sourceLanguage,
+        CollapsesWhenHidden,
+        FollowsCaptureHintSwitch,
+        ForRealtimePage,
+        SettingsService.Instance.Current.Capture.ShowModelHint,
+        LocalizationService.Current,
+        MangaModelOptions.Version,
+        AppServices.MangaModels.MutationStamp);
+
+    private void RenderIfChanged()
     {
+        var key = CurrentRenderKey();
+        if (_hasRendered && key == _lastRenderKey)
+            return;
+
+        Render(key);
+    }
+
+    private void Render() => Render(CurrentRenderKey());
+
+    private void Render(RenderKey renderKey)
+    {
+        _hasRendered = true;
+        _lastRenderKey = renderKey;
+        RenderCount++;
         Hint = ForRealtimePage
             ? MangaModelOptions.RealtimePageHintFor(_sourceLanguage)
             : MangaModelOptions.HintFor(_vertical, _sourceLanguage, FollowsCaptureHintSwitch);

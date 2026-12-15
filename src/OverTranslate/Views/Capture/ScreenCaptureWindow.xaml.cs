@@ -43,6 +43,7 @@ public partial class ScreenCaptureWindow : Window
     private bool _isDragging;
     private bool _processingStarted;
     private bool _hasSelection;
+    private bool _disposed;
 
     /// <summary>
     /// Whether 標記 has the box, so its handles and its move area are out of the way.
@@ -56,7 +57,6 @@ public partial class ScreenCaptureWindow : Window
     private bool _annotationHoldsSelection;
 
     public Rect Selection { get; private set; }
-    public Bitmap? CroppedBitmap { get; private set; }
     public bool HasSelection => _hasSelection;
 
     // Published for Ctrl+C 複製截圖's hook, which reads it from a thread of its own (r2). An int
@@ -98,8 +98,7 @@ public partial class ScreenCaptureWindow : Window
         {
             OverlayContentHost.Children.Clear();
             _selectionTcs.TrySetResult(false);
-            CroppedBitmap?.Dispose();
-            CroppedBitmap = null;
+            _disposed = true;
             _screenshot.Dispose();
         };
     }
@@ -195,7 +194,8 @@ public partial class ScreenCaptureWindow : Window
         // 1:1 instead of rescaling a full virtual-desktop image on the first frame. At 96 DPI a
         // 5120px-wide capture claims to be 5120 DIP while the window is only ~4130 DIP, and that
         // mismatch is paid for on every render of the largest visual in the app.
-        ScreenshotImage.Source = BitmapToDisplaySource(_screenshot, 96.0 * _dpiX);
+        // The frozen desktop image is fully opaque, so tag it as Bgr32 to skip CPU alpha premultiply.
+        ScreenshotImage.Source = BitmapToDisplaySource(_screenshot, 96.0 * _dpiX, opaque: true);
 
         // Filled as soon as the DPI is known, so the cards take part in the window's first layout
         // pass and are already painted when it becomes visible. (They used to be deferred to
@@ -340,7 +340,9 @@ public partial class ScreenCaptureWindow : Window
     }
 
     /// <summary>
-    /// Crops the selection and locks the frame so the caller can work on a fixed region.
+    /// Locks the selection frame so the caller can work on a fixed region without eagerly cloning
+    /// pixels; callers that need the region's pixels acquire a single caller-owned crop via
+    /// <see cref="CopySelectionBitmap"/>.
     /// </summary>
     /// <param name="lockedByThisCall">
     /// True when this call is what locked the frame, so only that caller may hand editing back —
@@ -349,18 +351,30 @@ public partial class ScreenCaptureWindow : Window
     public bool PrepareForProcessing(out bool lockedByThisCall)
     {
         lockedByThisCall = false;
-        if (!_hasSelection) return false;
-
-        if (_processingStarted)
-            return CroppedBitmap != null;
-
-        if (!TryCreateCroppedBitmap())
+        if (!TryGetCropBounds(out _, out var clampedSelection))
             return false;
+
+        Selection = clampedSelection;
+        if (_processingStarted)
+            return true;
 
         _processingStarted = true;
         lockedByThisCall = true;
         SwitchToBackgroundMode();
         return true;
+    }
+
+    /// <summary>
+    /// Returns a fresh caller-owned crop of the current selection directly from the frozen desktop
+    /// screenshot (eliminating any intermediate window-owned clone), or null when unavailable.
+    /// </summary>
+    public Bitmap? CopySelectionBitmap()
+    {
+        if (!TryGetCropBounds(out var cropRect, out var clampedSelection))
+            return null;
+
+        Selection = clampedSelection;
+        return _screenshot.Clone(cropRect, _screenshot.PixelFormat);
     }
 
     /// <summary>
@@ -384,7 +398,7 @@ public partial class ScreenCaptureWindow : Window
     // there is no usable selection.
     public BitmapSource? CreateSelectionImage()
     {
-        if (!_hasSelection) return null;
+        if (_disposed || !_hasSelection) return null;
 
         int bmpX = Math.Clamp((int)(Selection.X - _physBounds.Left), 0, _screenshot.Width - 1);
         int bmpY = Math.Clamp((int)(Selection.Y - _physBounds.Top),  0, _screenshot.Height - 1);
@@ -490,8 +504,13 @@ public partial class ScreenCaptureWindow : Window
         Selection = new Rect(absPhysX, absPhysY, bmpW, bmpH);
     }
 
-    private bool TryCreateCroppedBitmap()
+    private bool TryGetCropBounds(out System.Drawing.Rectangle cropRect, out Rect clampedSelection)
     {
+        cropRect = default;
+        clampedSelection = default;
+        if (_disposed || !_hasSelection)
+            return false;
+
         UpdateSelectionMetadata();
 
         double absPhysX = Selection.X;
@@ -506,11 +525,8 @@ public partial class ScreenCaptureWindow : Window
         if (bmpW <= 0 || bmpH <= 0)
             return false;
 
-        CroppedBitmap?.Dispose();
-        CroppedBitmap = _screenshot.Clone(
-            new System.Drawing.Rectangle(bmpX, bmpY, bmpW, bmpH),
-            _screenshot.PixelFormat);
-        Selection = new Rect(absPhysX, absPhysY, bmpW, bmpH);
+        cropRect = new System.Drawing.Rectangle(bmpX, bmpY, bmpW, bmpH);
+        clampedSelection = new Rect(absPhysX, absPhysY, bmpW, bmpH);
         return true;
     }
 
@@ -655,6 +671,6 @@ public partial class ScreenCaptureWindow : Window
         return dashes;
     }
 
-    private static BitmapSource BitmapToDisplaySource(Bitmap bmp, double dpi = 96) =>
-        BitmapInterop.ToBitmapSource(bmp, dpi);
+    private static BitmapSource BitmapToDisplaySource(Bitmap bmp, double dpi = 96, bool opaque = false) =>
+        BitmapInterop.ToBitmapSource(bmp, dpi, opaque);
 }

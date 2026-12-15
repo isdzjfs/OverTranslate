@@ -19,6 +19,10 @@ namespace OverTranslate.Services;
 internal static class MangaModelOptions
 {
     private static MangaModelState? _lastState;
+    private static int _version;
+
+    /// <summary>Monotonically incremented whenever hint inputs reported through <see cref="Changed"/> move.</summary>
+    internal static int Version => Volatile.Read(ref _version);
 
     /// <summary>
     /// Raised on the UI thread when a hint could read differently: the models arrived, went, or
@@ -71,30 +75,68 @@ internal static class MangaModelOptions
     /// <param name="followsCaptureSwitch">
     /// Whether 顯示模型提示 applies: the capture toolbar's switch, which the realtime page ignores.
     /// </param>
-    internal static MangaModelHint HintFor(bool vertical, string? sourceLanguage, bool followsCaptureSwitch)
-    {
-        var manga = AppServices.Ocr.Manga;
-        return MangaModelHints.For(
+    internal static MangaModelHint HintFor(bool vertical, string? sourceLanguage, bool followsCaptureSwitch) =>
+        HintFor(
             vertical,
             sourceLanguage,
-            AppServices.MangaModels.State,
-            manga?.Unavailable ?? MangaUnavailable.None,
-            !followsCaptureSwitch || SettingsService.Instance.Current.Capture.ShowModelHint,
-            AppServices.MangaModels.HasOtherVersion);
+            followsCaptureSwitch,
+            SettingsService.Instance.Current.Capture.ShowModelHint,
+            () => AppServices.MangaModels.State,
+            () => AppServices.Ocr.Manga?.Unavailable ?? MangaUnavailable.None,
+            () => AppServices.MangaModels.HasOtherVersion);
+
+    internal static MangaModelHint HintFor(
+        bool vertical,
+        string? sourceLanguage,
+        bool followsCaptureSwitch,
+        bool showModelHint,
+        Func<MangaModelState> getState,
+        Func<MangaUnavailable> getUnavailable,
+        Func<bool> getHasOtherVersion)
+    {
+        bool showHint = !followsCaptureSwitch || showModelHint;
+        if (!vertical || !showHint)
+            return MangaModelHint.None;
+
+        var state = getState();
+        if (state == MangaModelState.Unavailable)
+            return MangaModelHint.None;
+
+        var unavailable = state == MangaModelState.Ready
+            ? getUnavailable()
+            : MangaUnavailable.NotDownloaded;
+
+        bool otherVersion = state == MangaModelState.NotDownloaded &&
+            string.Equals(sourceLanguage, "JA", StringComparison.OrdinalIgnoreCase) &&
+            getHasOtherVersion();
+
+        return MangaModelHints.For(vertical, sourceLanguage, state, unavailable, showHint, otherVersion);
     }
 
     /// <summary>The line under the realtime page's source picker; see <see cref="MangaModelHints.ForRealtimePage"/>.</summary>
     internal static MangaModelHint RealtimePageHintFor(string? sourceLanguage)
     {
-        var manga = AppServices.Ocr.Manga;
-        return MangaModelHints.ForRealtimePage(
-            sourceLanguage,
-            AppServices.MangaModels.State,
-            manga?.Unavailable ?? MangaUnavailable.None,
-            AppServices.MangaModels.HasOtherVersion);
+        if (!string.Equals(sourceLanguage, "JA", StringComparison.OrdinalIgnoreCase))
+            return MangaModelHint.None;
+
+        var store = AppServices.MangaModels;
+        var state = store.State;
+        if (state == MangaModelState.Unavailable)
+            return MangaModelHint.None;
+
+        var unavailable = state == MangaModelState.Ready
+            ? AppServices.Ocr.Manga?.Unavailable ?? MangaUnavailable.None
+            : MangaUnavailable.NotDownloaded;
+
+        bool otherVersion = state == MangaModelState.NotDownloaded && store.HasOtherVersion;
+        return MangaModelHints.ForRealtimePage(sourceLanguage, state, unavailable, otherVersion);
     }
 
-    private static void Raise() => Changed?.Invoke(null, EventArgs.Empty);
+    private static void Raise()
+    {
+        Interlocked.Increment(ref _version);
+        Changed?.Invoke(null, EventArgs.Empty);
+    }
 
     private static void OnUi(Action action)
     {

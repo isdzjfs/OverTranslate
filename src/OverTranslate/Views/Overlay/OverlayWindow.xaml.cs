@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
@@ -33,6 +34,14 @@ public partial class OverlayWindow : Window
     private readonly WrappedTextMeasure _wrappedMeasure = new();
     private readonly Dictionary<(Typeface Typeface, double FontSize, double Dpi), double> _baselineLineHeightCache = new();
     private bool _spinnerRunning;
+    private long _lastBuildLayoutTicks;
+    private long _lastBuildPlateTicks;
+
+    /// <summary>Phase 1 (UI layout &amp; text fitting) time of the last <see cref="BuildOverlay"/> call, in milliseconds.</summary>
+    internal long LastBuildLayoutMs => (long)Stopwatch.GetElapsedTime(0, _lastBuildLayoutTicks).TotalMilliseconds;
+
+    /// <summary>Phase 2 (parallel backdrop plate/card synthesis) time of the last <see cref="BuildOverlay"/> call, in milliseconds.</summary>
+    internal long LastBuildPlateMs => (long)Stopwatch.GetElapsedTime(0, _lastBuildPlateTicks).TotalMilliseconds;
 
     // Pixel rect this window covers. Left/Top/Width/Height cannot stand in for it: they are DIP
     // scaled by one monitor's DPI, which on a mixed-DPI desktop is not the rect the OCR coordinates
@@ -521,6 +530,8 @@ public partial class OverlayWindow : Window
         double selScreenWidth,
         double selScreenHeight)
     {
+        _lastBuildLayoutTicks = 0;
+        _lastBuildPlateTicks = 0;
         DrawBubbles(blocks, selScreenX, selScreenY, selScreenWidth, selScreenHeight);
         if (!blocks.Any(block => block.Hidden)) return;
 
@@ -619,6 +630,7 @@ public partial class OverlayWindow : Window
 
         // Phase 1 (UI thread): lay out every bubble's geometry and text fit without touching
         // CaptureBubbleBackdrop pixel synthesis.
+        var layoutStarted = Stopwatch.GetTimestamp();
         var prepared = new List<PreparedBubble>(blocks.Count);
         bool runAcrossPass = true;
         if (_currentVerticalText)
@@ -685,12 +697,15 @@ public partial class OverlayWindow : Window
             }
         }
 
+        _lastBuildLayoutTicks += Stopwatch.GetTimestamp() - layoutStarted;
         if (prepared.Count == 0) return;
 
         // Phase 2 (Parallel): synthesize blurred plates and card colour reads across worker threads.
         // CaptureBubbleBackdrop only reads immutable _bgr and returns frozen ImageBrush/BitmapSource
         // instances, so multiple non-flat bubbles parallelize cleanly without UI-thread contention.
+        var plateStarted = Stopwatch.GetTimestamp();
         var resolved = ResolveSurfaces(_backdrop, prepared);
+        _lastBuildPlateTicks += Stopwatch.GetTimestamp() - plateStarted;
 
         // Phase 3 (UI thread): mount the resolved backgrounds and text elements in exact piece order.
         for (var i = 0; i < prepared.Count; i++)
