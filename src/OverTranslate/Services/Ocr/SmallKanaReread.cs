@@ -74,7 +74,8 @@ internal static class SmallKanaReread
     /// and the detector's own), and the line-end walk would then throw the grown one away.
     /// MEASURED: merging first lost the く of 恐怖映像じゃなく at one detector size.</remarks>
     internal static TextLine?[]? Reread(
-        TextRecognizer recognizer, IReadOnlyList<SKBitmap> parts, TextLine[] lines, int count)
+        TextRecognizer recognizer, IReadOnlyList<SKBitmap> parts, TextLine[] lines, int count,
+        Func<SKBitmap[], TextLine[]>? recognize = null)
     {
         var picked = new List<int>();
         for (var i = 0; i < count && i < parts.Count && i < lines.Length; i++)
@@ -87,7 +88,7 @@ internal static class SmallKanaReread
             .ToArray();
         try
         {
-            var again = recognizer.GetTextLines(padded);
+            var again = recognize is not null ? recognize(padded) : recognizer.GetTextLines(padded);
             var result = new TextLine?[lines.Length];
             for (var k = 0; k < picked.Count; k++)
                 result[picked[k]] = again[k];

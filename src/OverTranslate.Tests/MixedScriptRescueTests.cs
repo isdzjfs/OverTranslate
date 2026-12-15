@@ -51,6 +51,17 @@ public class MixedScriptRescueTests
             new("角色名稱：艾莉絲 She has been waiting for you since morning.", "zh-CN"), "zh-TW"));
     }
 
+    // Google (Web) converts a traditional Chinese label to simplified while misreporting "en"
+    // and leaving the English sentence untranslated.
+    [Fact]
+    public void ATraditionalLabelConvertedToSimplified_IsASuspect_EvenWhenReportedAsEnglish()
+    {
+        Assert.Equal(Clause, MixedScriptText.UntranslatedClause(
+            Mixed,
+            new("角色名称：艾莉丝 She has been waiting for you since morning.", "en"),
+            "zh-CN"));
+    }
+
     // A Japanese label that was translated: asking again in English would lose it.
     [Fact]
     public void ALabelTranslatedFromAnotherLanguage_IsNotASuspect()
@@ -168,6 +179,52 @@ public class MixedScriptRescueTests
         Assert.False(answer.Untranslated);
     }
 
+    [Fact]
+    public async Task GoogleWeb_MultipleDetectedLanguages_RescueConcurrentlyAndPreserveSuccessOnPartialFailure()
+    {
+        const string french = "角色名稱：艾莉絲 Elle attend son ami depuis ce matin.";
+        const string frenchClause = "Elle attend son ami depuis ce matin";
+        var bothArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rescueCalls = 0;
+
+        var handler = new AsyncHandler(async request =>
+        {
+            var source = request.Uri.Split("sl=")[1].Split('&')[0];
+            var texts = request.Body
+                .Split('&').Select(field => Uri.UnescapeDataString(field["q=".Length..].Replace('+', ' '))).ToArray();
+
+            if (source == "auto")
+            {
+                return Json(JsonSerializer.Serialize(texts.Select(t => t switch
+                {
+                    Clause => new[] { "她一直在等你", "en" },
+                    frenchClause => ["她一直在等朋友", "fr"],
+                    _ => [t, "zh-CN"],
+                })));
+            }
+
+            if (Interlocked.Increment(ref rescueCalls) == 2)
+                bothArrived.TrySetResult();
+
+            // Wait until both language rescue calls are in flight simultaneously.
+            await bothArrived.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            return source == "en"
+                ? Json(JsonSerializer.Serialize(new[] { Rescued }))
+                : new HttpResponseMessage(HttpStatusCode.BadGateway);
+        });
+
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+        var answers = await engine.TranslateAsync([Mixed, french], "zh-CN");
+
+        Assert.Equal(Rescued, answers[0].Text);
+        Assert.False(answers[0].Untranslated);
+        Assert.Equal("en", answers[0].DetectedLanguage);
+
+        Assert.Equal(french, answers[1].Text);
+        Assert.True(answers[1].Untranslated);
+    }
+
     // ---- Google (RPC) --------------------------------------------------------------------
 
     // RPC reports the text as zh-TW, which is the target: what it detected is no help either.
@@ -241,6 +298,12 @@ public class MixedScriptRescueTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             answer((request.RequestUri!.ToString(), await request.Content!.ReadAsStringAsync(cancellationToken)));
+    }
+
+    private sealed class AsyncHandler(Func<(string Uri, string Body), Task<HttpResponseMessage>> answer) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            await answer((request.RequestUri!.ToString(), await request.Content!.ReadAsStringAsync(cancellationToken)));
     }
 
     /// <summary>The text and source language of each call in a batchexecute envelope.</summary>

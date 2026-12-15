@@ -44,7 +44,20 @@ internal static class MixedScriptText
             return null;
 
         var untouched = string.Equals(answer.Text.Trim(), text.Trim(), StringComparison.Ordinal);
-        return untouched || SameLanguage(answer.DetectedLanguage, targetLanguage) ? clause : null;
+        if (untouched || SameLanguage(answer.DetectedLanguage, targetLanguage))
+            return clause;
+
+        // Google (Web) converts a Traditional Chinese label to Simplified and still reports "en",
+        // leaving the Latin sentence untouched. When translating into Chinese and the text carries
+        // Han characters without kana/Hangul (and was not detected as Japanese or Korean), rescue
+        // the untouched Latin clause too.
+        if (SameLanguage(targetLanguage, "zh") &&
+            !SameLanguage(answer.DetectedLanguage, "ja") &&
+            !SameLanguage(answer.DetectedLanguage, "ko") &&
+            text.Any(IsHan) && !text.Any(IsKanaOrHangul))
+            return clause;
+
+        return null;
     }
 
     /// <summary>
@@ -102,9 +115,13 @@ internal static class MixedScriptText
     private static bool IsClausePart(char c) =>
         IsLatinLetter(c) || c is >= '0' and <= '9' || Array.IndexOf(Trimmed, c) >= 0;
 
-    private static bool IsCloseSet(char c) =>
-        c is >= '぀' and <= 'ヿ'      // kana
-            or >= '㐀' and <= '鿿'    // Han
-            or >= '가' and <= '힯'    // Hangul
+    private static bool IsHan(char c) =>
+        c is >= '㐀' and <= '鿿'    // Han, with Extension A
             or >= '豈' and <= '﫿';   // compatibility ideographs
+
+    private static bool IsKanaOrHangul(char c) =>
+        c is >= '぀' and <= 'ヿ'    // kana
+            or >= '가' and <= '힯';   // Hangul
+
+    private static bool IsCloseSet(char c) => IsHan(c) || IsKanaOrHangul(c);
 }

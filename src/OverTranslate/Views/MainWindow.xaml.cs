@@ -863,6 +863,14 @@ public partial class MainWindow : Window
             CancelSession();
             _sessionCts = new CancellationTokenSource();
 
+            var preloadSettings = SettingsService.Instance.Current;
+            if (preloadSettings.AutoTranslateAfterSelection)
+            {
+                _ = AppServices.Ocr.PreloadForCaptureAsync(
+                    preloadSettings.SourceLanguage, preloadSettings.Capture.VerticalText);
+                PreconnectGoogleInBackground(preloadSettings.Provider, _sessionCts.Token);
+            }
+
             bool selected = await captureWindow.WaitForSelectionAsync();
             if (!selected || !captureWindow.HasSelection)
             {
@@ -1119,6 +1127,19 @@ public partial class MainWindow : Window
             // lifetime match this request instead of the window's.
             using var workBitmap = ClonePixels(requestCaptureWindow.CroppedBitmap!);
 
+            // Overlap cold connection setup with OCR when AutoTranslateAfterSelection was off or
+            // the user switched provider on the toolbar. Skip when OCR is reused (translation starts immediately).
+            if (!_ocrReuse.TryGet(
+                    requestCaptureWindow,
+                    requestCaptureWindow.Selection,
+                    req.SourceLang,
+                    req.IsVerticalText,
+                    CaptureLayoutPolicy.ForApplication(req.LayoutMode),
+                    out _))
+            {
+                PreconnectGoogleInBackground(provider, cancellationToken);
+            }
+
             var stage = Stopwatch.GetTimestamp();
             var recognition = await RecognizeCropAsync(
                 requestCaptureWindow,
@@ -1157,71 +1178,88 @@ public partial class MainWindow : Window
             // Recognition is available even while translation is still pending.
             _overlayWindow?.ShowOcrDebug(_lastOcrBlocks, _lastSelPhysLeft, _lastSelPhysTop);
 
+            // Start translation immediately once OCR finishes so color sampling and backdrop repair
+            // overlap with the network round-trip instead of delaying it.
+            // 過濾數字與縮寫: the groups with nothing to translate are not asked for. Off, every
+            // group is, in the list as it was read — see CaptureFilteredTranslation.
+            var translateStarted = Stopwatch.GetTimestamp();
+            var filtered = new CaptureFilteredTranslation(
+                _lastOcrBlocks, settings.Capture.FilterNumbersAndAbbreviations);
+            var translation = TranslateMeasuredAsync();
+
+            async Task<CaptureFilterAnswer> TranslateMeasuredAsync()
+            {
+                try
+                {
+                    return await filtered.TranslateAsync(async request => (await AppServices.Translation.TranslateAsync(
+                        request, req.SourceLang, req.TargetLang, settings.ApiKey,
+                        cancellationToken: cancellationToken, engine: provider)).Blocks);
+                }
+                finally
+                {
+                    translateMs = ElapsedMs(translateStarted);
+                }
+            }
+
             // Where every bubble goes and what colour it is, worked out now rather than after the
             // translation: none of it depends on the text — see CaptureBubbleShapes. Placement has
             // to come before the colours, because it decides the boxes the overlay will draw, and a
             // colour sampled from a box that is about to be cut into four is the average of four
             // backgrounds — the group box of a wrapped paragraph spans whatever the page put between
             // its lines.
-            var layoutMode = CaptureLayoutPolicy.ForApplication(req.LayoutMode);
-            var bubbles = new CaptureBubbleShapes(_lastOcrBlocks, layoutMode, req.IsVerticalText, req.TargetLang);
-
-            // Re-use sampled colours from the previous overlay, but only where the block at that
-            // index is recognisably the same block. Re-translating after switching capture mode,
-            // re-drawing the selection, or simply letting the detector wobble all change how many
-            // boxes there are and where they sit, and a colour re-used across that lands a bubble
-            // in the colours of whatever used to be at its index — quietly, with nothing on screen
-            // to say the picture underneath was never looked at. Re-sampling costs a pass over the
-            // crop, next to nothing beside the OCR and the translation.
-            var previousVerticalText = _lastVerticalText;
-            var coloredShapes = bubbles.Shapes
-                .Select((b, i) =>
-                {
-                    if (SampledColorReuse.CanReuse(
-                            _lastColoredBlocks, i, b, req.IsVerticalText, previousVerticalText))
-                    {
-                        return b with
-                        {
-                            BackgroundColor = _lastColoredBlocks[i].BackgroundColor,
-                            TextColor       = _lastColoredBlocks[i].TextColor
-                        };
-                    }
-
-                    // A group off a tilted card is read from inside the card: its upright box and
-                    // the gaps between its upright lines are mostly the page beside it. A row on a
-                    // vertical page has its lines one above the other, as any paragraph across does.
-                    var (bg, fg) = b.Tilt is { } tilt
-                        ? SourceTextColorSampler.ForCaptureOverlay(workBitmap, tilt.SampleArea)
-                        : SourceTextColorSampler.ForCaptureOverlay(
-                            workBitmap, b.Bounds, b.SourceLineBounds, req.IsVerticalText && !b.RunsAcross);
-                    return b with { BackgroundColor = bg, TextColor = fg };
-                })
-                .ToList();
-            bubbles.Colour(coloredShapes);
-
-            // Off the UI thread, and alongside the translation rather than after it: this repairs the
-            // whole capture once, under the same boxes, for every bubble that is about to be drawn
-            // over it. Null on failure, and the overlay then paints flat colour. Awaited before this
-            // request is left, whatever happens, because it reads this request's copy of the crop.
-            var backdropTask = Task.Run(() =>
-            {
-                var repairStarted = Stopwatch.GetTimestamp();
-                var repaired = CaptureBubbleBackdrop.Create(workBitmap, coloredShapes, cancellationToken);
-                backdropMs = ElapsedMs(repairStarted);
-                return repaired;
-            }, cancellationToken);
-
-            stage = Stopwatch.GetTimestamp();
-            // 過濾數字與縮寫: the groups with nothing to translate are not asked for. Off, every
-            // group is, in the list as it was read — see CaptureFilteredTranslation.
-            var filtered = new CaptureFilteredTranslation(
-                _lastOcrBlocks, settings.Capture.FilterNumbersAndAbbreviations);
-            var translation = filtered.TranslateAsync(async request => (await AppServices.Translation.TranslateAsync(
-                request, req.SourceLang, req.TargetLang, settings.ApiKey,
-                cancellationToken: cancellationToken)).Blocks);
+            CaptureLayoutMode layoutMode;
+            CaptureBubbleShapes bubbles;
             CaptureBubbleBackdrop? backdrop;
             try
             {
+                layoutMode = CaptureLayoutPolicy.ForApplication(req.LayoutMode);
+                bubbles = new CaptureBubbleShapes(_lastOcrBlocks, layoutMode, req.IsVerticalText, req.TargetLang);
+
+                // Re-use sampled colours from the previous overlay, but only where the block at that
+                // index is recognisably the same block. Re-translating after switching capture mode,
+                // re-drawing the selection, or simply letting the detector wobble all change how many
+                // boxes there are and where they sit, and a colour re-used across that lands a bubble
+                // in the colours of whatever used to be at its index — quietly, with nothing on screen
+                // to say the picture underneath was never looked at. Re-sampling costs a pass over the
+                // crop, next to nothing beside the OCR and the translation.
+                var previousVerticalText = _lastVerticalText;
+                var coloredShapes = bubbles.Shapes
+                    .Select((b, i) =>
+                    {
+                        if (SampledColorReuse.CanReuse(
+                                _lastColoredBlocks, i, b, req.IsVerticalText, previousVerticalText))
+                        {
+                            return b with
+                            {
+                                BackgroundColor = _lastColoredBlocks[i].BackgroundColor,
+                                TextColor       = _lastColoredBlocks[i].TextColor
+                            };
+                        }
+
+                        // A group off a tilted card is read from inside the card: its upright box and
+                        // the gaps between its upright lines are mostly the page beside it. A row on a
+                        // vertical page has its lines one above the other, as any paragraph across does.
+                        var (bg, fg) = b.Tilt is { } tilt
+                            ? SourceTextColorSampler.ForCaptureOverlay(workBitmap, tilt.SampleArea)
+                            : SourceTextColorSampler.ForCaptureOverlay(
+                                workBitmap, b.Bounds, b.SourceLineBounds, req.IsVerticalText && !b.RunsAcross);
+                        return b with { BackgroundColor = bg, TextColor = fg };
+                    })
+                    .ToList();
+                bubbles.Colour(coloredShapes);
+
+                // Off the UI thread, and alongside the translation rather than after it: this repairs the
+                // whole capture once, under the same boxes, for every bubble that is about to be drawn
+                // over it. Null on failure, and the overlay then paints flat colour. Awaited before this
+                // request is left, whatever happens, because it reads this request's copy of the crop.
+                var backdropTask = Task.Run(() =>
+                {
+                    var repairStarted = Stopwatch.GetTimestamp();
+                    var repaired = CaptureBubbleBackdrop.Create(workBitmap, coloredShapes, cancellationToken);
+                    backdropMs = ElapsedMs(repairStarted);
+                    return repaired;
+                }, cancellationToken);
+
                 backdrop = await backdropTask;
             }
             catch
@@ -1234,7 +1272,6 @@ public partial class MainWindow : Window
             var translated = await translation;
             if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
                 return;
-            translateMs = ElapsedMs(stage);
 
             // One block per group again, the groups left out holding their own text. An answer
             // that does not line up with what was asked is taken as it came, unfiltered.
@@ -1289,9 +1326,9 @@ public partial class MainWindow : Window
 
             // Sizes and times only, never the text: this is Info, in every diagnostic bundle.
             // The backdrop runs alongside the translation, so the two times overlap.
-            Log.Info("Capture translation done in {Total} ms: {Width}x{Height}, {Blocks} blocks, " +
+            Log.Info("Capture translation done in {Total} ms: {Provider}, {Width}x{Height}, {Blocks} blocks, " +
                      "ocr {Ocr} ms{Reused:l}, translate {Translate} ms, backdrop {Backdrop} ms",
-                ElapsedMs(started), workBitmap.Width, workBitmap.Height, _lastOcrBlocks.Count,
+                ElapsedMs(started), provider, workBitmap.Width, workBitmap.Height, _lastOcrBlocks.Count,
                 ocrMs, ocrReused ? " (reused)" : "", translateMs, backdropMs);
         }
         // The session was torn down (Esc, re-capture, toolbar close) while this was in flight.
@@ -1315,9 +1352,9 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             // How far it got, and how long that took: a timeout reads differently from a refusal.
-            Log.Error(ex, "Translate request failed after {Elapsed} ms (src={Src}, tgt={Tgt}, selection={Sel}, " +
+            Log.Error(ex, "Translate request failed after {Elapsed} ms (provider={Provider}, src={Src}, tgt={Tgt}, selection={Sel}, " +
                           "ocr {Ocr} ms, translate {Translate} ms)",
-                ElapsedMs(started), req.SourceLang, req.TargetLang, selRect, ocrMs, translateMs);
+                ElapsedMs(started), provider, req.SourceLang, req.TargetLang, selRect, ocrMs, translateMs);
             if (!IsCurrentSelectionSession(requestSessionId, requestToolbar, requestCaptureWindow))
                 return;
 
@@ -1555,6 +1592,25 @@ public partial class MainWindow : Window
     // fresh GDI+ bitmap and copies the pixels, so the copy stays valid after the source is disposed.
     private static Bitmap ClonePixels(Bitmap source) =>
         source.Clone(new Rectangle(0, 0, source.Width, source.Height), source.PixelFormat);
+
+    private static void PreconnectGoogleInBackground(Models.TranslationProvider provider, CancellationToken cancellationToken)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await AppServices.Translation.PreconnectAsync(provider, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Capture session ended while preconnecting.
+            }
+            catch (Exception ex)
+            {
+                Log.Debug(ex, "Preconnect for {Provider} failed", provider);
+            }
+        }, CancellationToken.None);
+    }
 
     /// <summary>
     /// Recognises the locked crop, or hands back its last recognition when nothing recognition

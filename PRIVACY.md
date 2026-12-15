@@ -54,7 +54,7 @@ OverTranslate sends translation and optional dictionary lookup requests only to 
 
 
 
-While Google Translate (Beta) is selected (for standard or realtime translation), OverTranslate sends a lightweight connection warmup HEAD request to its translation host (`translate-pa.googleapis.com`) at startup and approximately every 45 seconds. These requests contain no screenshot, recognized text, or API key. They stop when a different provider is selected or the application exits.
+While Google Translate (Beta) is selected (for standard or realtime translation), OverTranslate sends a lightweight connection warmup HEAD request to its translation host (`translate-pa.googleapis.com`) at startup and approximately every 45 seconds. When a screenshot capture or translation begins and a Google Translate service (`translate.googleapis.com` for Standard, or `translate-pa.googleapis.com` for Beta) is selected after an idle period, OverTranslate may also send one lightweight HEAD preconnect request to that selected host. These requests contain no screenshot, recognized text, query parameters, or API key, and are never sent for other providers.
 
 
 

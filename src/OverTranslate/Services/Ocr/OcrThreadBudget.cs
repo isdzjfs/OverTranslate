@@ -38,6 +38,15 @@ internal static class OcrThreadBudget
     /// <summary>Threads the model stops making use of, measured rather than assumed.</summary>
     public const int MaxThreads = 4;
 
+    /// <summary>Maximum concurrent single-line CRNN recognitions for one screenshot pass.</summary>
+    /// <remarks>
+    /// RapidOcrNet's <c>GetTextLines</c> runs batches sequentially and pads mixed-width crops to
+    /// the widest line in the batch. Recognising independent crops concurrently on the thread-safe
+    /// ONNX session removes cross-line padding and scales across physical cores; capped at 6 to
+    /// keep the CPU memory arena bounded.
+    /// </remarks>
+    public const int MaxParallelLines = 6;
+
     /// <summary>Below this, one inference at a time and two threads is the whole budget.</summary>
     public const int MinThreads = 2;
 
@@ -84,5 +93,11 @@ internal static class OcrThreadBudget
             slots = Math.Max(slots, RealtimeBlocks);
 
         return (threads, slots);
+    }
+
+    public static int ParallelLinesFor(int logicalProcessors)
+    {
+        var cores = Math.Max(1, logicalProcessors);
+        return cores < 4 ? 1 : Math.Clamp(cores * 3 / 8, 2, MaxParallelLines);
     }
 }

@@ -126,6 +126,110 @@ public class GoogleConnectionKeepAliveTests
         Assert.Empty(handler.Requests);
     }
 
+    [Theory]
+    [InlineData(TranslationProvider.Google, "https://translate.googleapis.com/translate_a/t")]
+    [InlineData(TranslationProvider.Google2, "https://translate.googleapis.com/translate_a/t")]
+    [InlineData(TranslationProvider.GoogleChrome, "https://translate-pa.googleapis.com/v1/translateHtml")]
+    public async Task On_demand_preconnect_warms_selected_google_host_without_text_or_credentials(
+        TranslationProvider provider, string expectedUrl)
+    {
+        using var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => false);
+
+        await keepAlive.PreconnectAsync(provider);
+
+        var request = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Head, request.Method);
+        Assert.Equal(expectedUrl, request.RequestUri!.AbsoluteUri);
+        Assert.Null(request.Content);
+        Assert.Empty(request.Headers);
+        Assert.True(handler.LastResponse!.IsDisposed);
+    }
+
+    [Theory]
+    [InlineData(TranslationProvider.Bing)]
+    [InlineData(TranslationProvider.Microsoft)]
+    [InlineData(TranslationProvider.DeepL)]
+    [InlineData(TranslationProvider.OpenAI)]
+    [InlineData(TranslationProvider.Youdao)]
+    [InlineData(TranslationProvider.TranSmart)]
+    [InlineData(TranslationProvider.Yandex)]
+    [InlineData(TranslationProvider.LocalAI)]
+    public async Task On_demand_preconnect_ignores_non_google_providers(TranslationProvider provider)
+    {
+        using var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => false);
+
+        await keepAlive.PreconnectAsync(provider);
+
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task On_demand_preconnect_respects_cooldown_and_recent_activity()
+    {
+        var clock = new FakeTimeProvider();
+        using var handler = new RecordingHandler();
+        using var http = new HttpClient(handler);
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => false, clock);
+
+        await keepAlive.PreconnectAsync(TranslationProvider.Google);
+        Assert.Single(handler.Requests);
+
+        // Within cooldown: no second HEAD.
+        clock.Advance(GoogleConnectionKeepAlive.PreconnectCooldown - TimeSpan.FromSeconds(1));
+        await keepAlive.PreconnectAsync(TranslationProvider.Google);
+        Assert.Single(handler.Requests);
+
+        // Real translation activity refreshes the cooldown window.
+        keepAlive.RecordActivity(TranslationProvider.Google);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await keepAlive.PreconnectAsync(TranslationProvider.Google);
+        Assert.Single(handler.Requests);
+
+        // After full cooldown since last activity: warms again.
+        clock.Advance(GoogleConnectionKeepAlive.PreconnectCooldown);
+        await keepAlive.PreconnectAsync(TranslationProvider.Google);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task Concurrent_on_demand_preconnects_for_same_host_deduplicate()
+    {
+        using var handler = new BlockingHandler();
+        using var http = new HttpClient(handler);
+        using var cancel = new CancellationTokenSource();
+        var keepAlive = new GoogleConnectionKeepAlive(http, () => false);
+
+        var first = keepAlive.PreconnectAsync(TranslationProvider.Google, cancel.Token);
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await keepAlive.PreconnectAsync(TranslationProvider.Google, CancellationToken.None);
+
+        Assert.Equal(1, handler.RequestCount);
+
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+    }
+
+    [Fact]
+    public async Task Translation_activity_in_TranslationService_suppresses_immediate_preconnect()
+    {
+        using var handler = new GoogleWebStubHandler();
+        using var http = new HttpClient(handler);
+        var service = new TranslationService(http);
+
+        await service.TranslateAsync(
+            [new OcrTextBlock("Hello", new System.Windows.Rect())],
+            "EN", "ZH-HANS", "", engine: TranslationProvider.Google);
+
+        await service.PreconnectAsync(TranslationProvider.Google);
+
+        Assert.Equal(0, handler.HeadCount);
+        Assert.Equal(1, handler.PostCount);
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public List<HttpRequestMessage> Requests { get; } = [];
@@ -177,6 +281,36 @@ public class GoogleConnectionKeepAliveTests
                 WasCancelled = true;
                 throw;
             }
+        }
+    }
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private long _ticks = TimeSpan.FromMinutes(10).Ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+        public void Advance(TimeSpan delta) => _ticks += delta.Ticks;
+    }
+
+    private sealed class GoogleWebStubHandler : HttpMessageHandler
+    {
+        public int HeadCount { get; private set; }
+        public int PostCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Head)
+            {
+                HeadCount++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest));
+            }
+
+            PostCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("[\"你好\"]"),
+            });
         }
     }
 }

@@ -51,6 +51,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     // OcrThreadBudget for the table and why the product rather than either number is the thing held
     // fixed.
     private static readonly int ThreadCount = OcrThreadBudget.For(Environment.ProcessorCount).Threads;
+    private static readonly int ScreenshotParallelLines = OcrThreadBudget.ParallelLinesFor(Environment.ProcessorCount);
 
     // Blocks whose average per-character recognition confidence falls below this are
     // discarded as noise / icon misdetections. Mirrors the old Tesseract MinWordConfidence
@@ -195,6 +196,114 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         ReleaseRuntime();
     });
 
+    /// <summary>
+    /// Warms the OCR model for an upcoming screenshot capture without disturbing an active or
+    /// keep-warm model for another language (for example, a realtime session). If the requested
+    /// model is already loaded, extends its idle deadline so it is not unloaded mid-selection.
+    /// </summary>
+    internal Task PreloadForCaptureAsync(string sourceLanguage)
+    {
+        if (!OcrLanguageRouter.IsSupported(sourceLanguage))
+            return Task.CompletedTask;
+
+        var normalized = OcrLanguageRouter.Normalize(sourceLanguage);
+        var modelKey = GetModelKeyForLanguage(normalized);
+
+        lock (_sync)
+        {
+            if (_disposed)
+                return Task.CompletedTask;
+
+            if (_current is not null && _currentModelKey == modelKey)
+            {
+                if (!_keepWarm && _inUse == 0)
+                    _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                return Task.CompletedTask;
+            }
+
+            if (_loading || _keepWarm || _inUse > 0)
+                return Task.CompletedTask;
+        }
+
+        return Task.Run(() =>
+        {
+            lock (_sync)
+            {
+                if (_disposed || _keepWarm || _inUse > 0)
+                    return;
+
+                if (_current is not null && _currentModelKey == modelKey)
+                {
+                    _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                    return;
+                }
+
+                DisposeCurrentRuntime("another model asked for");
+                var loadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                _loading = true;
+                try
+                {
+                    _current = CreateRuntime(modelKey);
+                    _currentModelKey = modelKey;
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn(ex, "Loading the OCR model ahead of a capture session failed");
+                    return;
+                }
+                finally
+                {
+                    _loading = false;
+                }
+
+                Log.Info("OCR model {Model} loaded in {Ms}ms; private bytes {PrivateMB}MB",
+                    modelKey,
+                    (int)System.Diagnostics.Stopwatch.GetElapsedTime(loadStarted).TotalMilliseconds,
+                    PrivateMegabytes());
+
+                _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+            }
+        });
+    }
+
+    internal static TextLine[] RecognizePartImages(
+        TextRecognizer recognizer, SKBitmap[] partImages, bool parallel) =>
+        RecognizePartImages(partImages, recognizer.GetTextLine, recognizer.GetTextLines, parallel, ScreenshotParallelLines);
+
+    internal static TextLine[] RecognizePartImages(
+        SKBitmap[] partImages,
+        Func<SKBitmap, TextLine> recognizeOne,
+        Func<SKBitmap[], TextLine[]> recognizeBatch,
+        bool parallel,
+        int maxParallelism)
+    {
+        if (partImages.Length == 0)
+            return [];
+        if (!parallel)
+            return recognizeBatch(partImages);
+        if (partImages.Length == 1)
+            return [recognizeOne(partImages[0])];
+
+        var degree = Math.Min(maxParallelism, partImages.Length);
+        if (degree <= 1)
+            return Array.ConvertAll(partImages, part => recognizeOne(part));
+
+        // Schedule widest crops first (longest processing time first) to avoid a wide tail box
+        // straggling after short labels, while writing each answer back to its original index.
+        var order = new int[partImages.Length];
+        for (var i = 0; i < order.Length; i++)
+            order[i] = i;
+        Array.Sort(order, (a, b) => partImages[b].Width.CompareTo(partImages[a].Width));
+
+        var results = new TextLine[partImages.Length];
+        Parallel.For(0, order.Length, new ParallelOptions { MaxDegreeOfParallelism = degree }, k =>
+        {
+            var idx = order[k];
+            results[idx] = recognizeOne(partImages[idx]);
+        });
+        return results;
+    }
+
     public Task<List<OcrTextBlock>> RecognizeAsync(
         Bitmap bitmap,
         string sourceLanguage,
@@ -219,7 +328,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 // where giving up is still free.
                 cancellationToken.ThrowIfCancellationRequested();
 
-                return RecognizeCore(bitmap, sourceLanguage, verticalText: verticalText);
+                return RecognizeCore(bitmap, sourceLanguage, verticalText: verticalText, parallelLines: true);
             }
             finally
             {
@@ -292,7 +401,8 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     }
 
     private List<OcrTextBlock> RecognizeCore(
-        Bitmap bitmap, string sourceLanguage, int? maxDetectSize = null, bool verticalText = false)
+        Bitmap bitmap, string sourceLanguage, int? maxDetectSize = null, bool verticalText = false,
+        bool parallelLines = false)
     {
         var normalizedLanguage = OcrLanguageRouter.Normalize(sourceLanguage);
 
@@ -328,14 +438,15 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             // not move at all.
             using var session = new DetectionSession(
                 this, runtime, bitmap, normalizedLanguage, maxDetectSize,
-                releasesRuntime: false, repairRows: !verticalText, verticalText: verticalText);
+                releasesRuntime: false, repairRows: !verticalText, verticalText: verticalText,
+                parallelLines: parallelLines);
             var blocks = session
                 .Recognize(Enumerable.Range(0, session.Boxes.Count).ToArray(), out var recognised)
                 .ToList();
 
             if (verticalText)
                 blocks.AddRange(ReadTurnedFrame(
-                    runtime, bitmap, normalizedLanguage, maxDetectSize, blocks));
+                    runtime, bitmap, normalizedLanguage, maxDetectSize, blocks, parallelLines));
 
             // Counts and lengths only — enough to tell "found nothing" from "found the wrong thing"
             // without the recognised text itself, which LogBlocks keeps at Debug.
@@ -593,6 +704,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         // False when the caller acquired the runtime itself and releases it in its own finally.
         private readonly bool _releasesRuntime;
         private readonly bool _verticalText;
+        private readonly bool _parallelLines;
         // The boxes HorizontalLineEnds grew, and the detector's own box each one replaced.
         private Dictionary<RapidOcrNet.TextBox, HorizontalLineEnds.Growth>? _grown;
 
@@ -606,10 +718,12 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             bool repairRows = true,
             bool verticalText = false,
             bool splitOnProbability = true,
-            bool keepProbability = false)
+            bool keepProbability = false,
+            bool parallelLines = false)
         {
             _owner = owner;
             _verticalText = verticalText;
+            _parallelLines = parallelLines;
             _releasesRuntime = releasesRuntime;
             _engine = runtime.Engine;
             _language = normalizedLanguage;
@@ -860,13 +974,15 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 // No classifier pass: DoAngle is false on every options set the app builds, and the
                 // library's own 180° rotation is gated on it.
                 var recognizer = (TextRecognizer)TextRecognizerField.GetValue(_engine)!;
-                var lines = recognizer.GetTextLines(partImages);
+                var lines = RecognizePartImages(recognizer, partImages, _parallelLines);
                 // Every reading a line can end up with (its own, or the detector's box when a grown
                 // one is not kept) read again with room above and below; merged in below, once the
                 // line's reading is chosen, so the comparisons that choose it see the readings as they
                 // came. Not the halves of a dashed line: they only decide where a ―― goes.
                 var rereads = !_verticalText && SmallKanaReread.AppliesTo(_language)
-                    ? SmallKanaReread.Reread(recognizer, partImages, lines, chosen.Count + originals.Count)
+                    ? SmallKanaReread.Reread(
+                        recognizer, partImages, lines, chosen.Count + originals.Count,
+                        padded => RecognizePartImages(recognizer, padded, _parallelLines))
                     : null;
 
                 var textBlocks = new List<TextBlock>(chosen.Count);
@@ -1031,14 +1147,16 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         Bitmap bitmap,
         string normalizedLanguage,
         int? maxDetectSize,
-        IReadOnlyList<OcrTextBlock> upright)
+        IReadOnlyList<OcrTextBlock> upright,
+        bool parallelLines = false)
     {
         using var turned = TurnedFrameDetection.Turn(bitmap);
         // No map for the turned frame: its columns lie across, so strips taken along x would be the
         // rows of glyphs, and the merge it answers is the upright pass's to answer.
         using var session = new DetectionSession(
             this, runtime, turned, normalizedLanguage, maxDetectSize,
-            releasesRuntime: false, repairRows: false, verticalText: true, splitOnProbability: false);
+            releasesRuntime: false, repairRows: false, verticalText: true, splitOnProbability: false,
+            parallelLines: parallelLines);
 
         var wanted = TurnedFrameDetection.PiecesTheUprightPassMissed(
             [.. upright.Select(box => box.Bounds)],

@@ -592,6 +592,18 @@ public class OcrService : IDisposable
     internal bool IsLoadingModels => _engine.IsLoading || _manga?.IsLoading == true;
 
     /// <summary>
+    /// Warms the horizontal ONNX OCR model ahead of a screenshot selection so model loading
+    /// overlaps with the user dragging the capture box.
+    /// </summary>
+    internal Task PreloadForCaptureAsync(string sourceLanguage, bool verticalText = false)
+    {
+        if (verticalText && ReadsVerticalWithMangaModels(sourceLanguage))
+            return Task.CompletedTask;
+
+        return _engine.PreloadForCaptureAsync(sourceLanguage);
+    }
+
+    /// <summary>
     /// Releases the loaded model immediately rather than after the inactivity delay — see
     /// <see cref="OnnxOcrEngine.ReleaseNow"/>.
     /// </summary>

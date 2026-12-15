@@ -159,6 +159,9 @@ public class TranslationService
     internal Task KeepGoogleConnectionWarmAsync(CancellationToken cancellationToken) =>
         _googleConnectionKeepAlive.RunAsync(cancellationToken);
 
+    internal Task PreconnectAsync(TranslationProvider? provider = null, CancellationToken cancellationToken = default) =>
+        _googleConnectionKeepAlive.PreconnectAsync(provider ?? Saved, cancellationToken);
+
     // Keep the concrete endpoint the user selected. Failures never start another engine.
     private ITranslationProvider Selected(TranslationProvider provider) => provider switch
     {
@@ -195,11 +198,16 @@ public class TranslationService
     /// one saved, and reading the saved one here would quietly translate with something the user
     /// did not pick.
     /// </param>
-    public Task<(List<TranslatedBlock> Blocks, string DetectedLang)> TranslateAsync(
+    public async Task<(List<TranslatedBlock> Blocks, string DetectedLang)> TranslateAsync(
         List<OcrTextBlock> blocks, string sourceLang, string targetLang, string apiKey,
         CancellationToken cancellationToken = default, TranslationProvider? engine = null,
-        TranslationContext? context = null) =>
-        Selected(engine ?? Saved).TranslateAsync(blocks, sourceLang, targetLang, apiKey, cancellationToken, context);
+        TranslationContext? context = null)
+    {
+        var chosen = engine ?? Saved;
+        var result = await Selected(chosen).TranslateAsync(blocks, sourceLang, targetLang, apiKey, cancellationToken, context);
+        _googleConnectionKeepAlive.RecordActivity(chosen);
+        return result;
+    }
 
     /// <summary>
     /// Has <paramref name="engine"/> ready to answer before the first translation is asked of it:

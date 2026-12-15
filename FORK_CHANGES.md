@@ -43,28 +43,52 @@
 
 ---
 
-### 2. Google Translate (Beta / Chrome) 连接预热保活、混排补救与响应边界保护
+### 2. Google 翻译连接预热 / 按需预连、混排补救与响应边界保护
 
 - **状态**：长期保留
 - **意图与约束**：
-  - 降低 `GoogleChrome`（`translate-pa.googleapis.com/v1/translateHtml`）空闲断连后的首次截图翻译等待时间。
-  - 保留中英/混合语言文本的漏译补救能力，并为流式读取响应体加上大小与超时上限。
+  - 降低 `GoogleChrome`（`translate-pa.googleapis.com/v1/translateHtml`）与 `Google` 标准接口（`translate.googleapis.com/translate_a/t`）空闲断连后的首次截图翻译冷建连耗时，且严格仅对当前选中的 Google 服务发起无正文、无参数、无凭据的 `HEAD` 预热。
+  - 保留中英/混合语言文本的漏译补救能力（含繁转简时 `Google (Web)` 误报 `en` 的边界与多语种并发重译），并为流式读取响应体加上大小与超时上限。
 - **关键改动范围**：
-  - **后台预热与保活**：
-    - `src/OverTranslate/Services/GoogleConnectionKeepAlive.cs`：应用启动后启动后台循环；当常规或实时翻译选中 `GoogleChrome` 时，每 45 秒向 `/v1/translateHtml` 发送一次 3 秒超时的轻量 `HEAD` 探测（不携带正文、截图或 Key），切换其他引擎即跳过，断网/超时静默记录 Debug 日志，退出时取消。
-    - `src/OverTranslate/App.xaml.cs`、`src/OverTranslate/Services/TranslationService.cs`：应用启动时启动、退出时取消并释放 `CancellationTokenSource`。
-    - `PRIVACY.md`：披露预热 `HEAD` 请求行为及不携带用户内容。
+  - **后台保活与按需预连**：
+    - `src/OverTranslate/Services/GoogleConnectionKeepAlive.cs`：保留 `GoogleChrome` 每 45 秒后台保活；新增带 35 秒冷却与并发去重的 `PreconnectAsync` / `RecordActivity`，按需为当前选中的 `Google`（`translate.googleapis.com/translate_a/t`）或 `GoogleChrome` 发起 3 秒超时的轻量 `HEAD` 预连（非 Google 引擎直接跳过）。
+    - `src/OverTranslate/App.xaml.cs`、`src/OverTranslate/Services/TranslationService.cs`、`src/OverTranslate/Views/MainWindow.xaml.cs`：启动/退出管理保活循环；真实翻译成功后刷新活跃时间；自动翻译框选开始及非复用 OCR 开始前异步按需预连。
+    - `PRIVACY.md`：披露 `Google (Beta)` 定时保活及 `Google (标准/Beta)` 按需 `HEAD` 预连行为，且不携带用户内容与凭据。
   - **混排补救与响应体保护**：
     - `src/OverTranslate.Translation/Google/GoogleChromeTranslator.cs`：开启 `RescuesMixedScript => true`；添加 `Accept: application/json`；改用 `ResponseHeadersRead` 流式读取，限制最大响应 4 MiB（`MaxResponseBytes`）并由链接超时 token 覆盖整个响应体读取过程。
+    - `src/OverTranslate.Translation/MixedScriptText.cs`：修复繁中标签译成简体后 `Google (Web)` 误报 `en` 导致漏触发混排补译的问题。
+    - `src/OverTranslate.Translation/BatchTranslator.cs`：混排补译探测出多个源语种时改用 `Task.WhenAll` 并发重送，并在部分语种失败时保留已成功语种的结果。
 - **对应测试**：
   - `src/OverTranslate.Tests/GoogleConnectionKeepAliveTests.cs`
   - `src/OverTranslate.Tests/GoogleTranslateHtmlProviderTests.cs`
+  - `src/OverTranslate.Tests/MixedScriptRescueTests.cs`
 - **合并策略**：
-  - 若上游修改了 `GoogleChromeTranslator` 的端点地址、请求协议或已原生开启 `RescuesMixedScript`，需同步更新 `GoogleConnectionKeepAlive.Endpoint` 并去除重复逻辑；继续保留保活与响应体积/超时保护。
+  - 若上游修改了 `GoogleChromeTranslator` / `GoogleWebTranslator` 端点地址、请求协议或混排补译逻辑，需同步更新 `GoogleConnectionKeepAlive` 端点地址并评估融合；继续保留双谷歌按需预连、响应体积/超时保护与严格单源原则。
 
 ---
 
-### 3. 截图翻译自定义字体选择器
+### 3. 截图翻译 OCR 并发识别、框选预加载与流程并行化
+
+- **状态**：长期保留
+- **意图与约束**：
+  - 缩短截图翻译端到端等待时间，同时保持识别结果与现有逻辑完全一致，且不侵入实时翻译的保守 CPU 预算与空闲内存回收策略。
+  - 补全截图成功/失败日志中的引擎名与实际翻译耗时，便于排查慢请求与偶发失败。
+- **关键改动范围**：
+  - **截图 OCR 多行并发识别**：
+    - `src/OverTranslate/Services/Ocr/OcrThreadBudget.cs`：新增 `ParallelLinesFor(logicalProcessors)`（4 核起并发，上限 6 以控制 ONNX CPU 内存池峰值）。
+    - `src/OverTranslate/Services/Ocr/OnnxOcrEngine.cs`、`src/OverTranslate/Services/Ocr/SmallKanaReread.cs`：仅在截图路径（`RecognizeAsync`）按最宽框优先（LPT）并发调用线程安全的单行识别 `GetTextLine`，消除 `GetTextLines` 混宽填充浪费并利用多核；实时路径（`TryRecognizeAsync`）保持原有批量串行路径不变。
+  - **框选阶段异步预加载 OCR 模型**：
+    - `src/OverTranslate/Services/Ocr/OnnxOcrEngine.cs`、`src/OverTranslate/Services/OcrService.cs`、`src/OverTranslate/Views/MainWindow.xaml.cs`：在开启「框选后自动翻译」且打开截屏选区前调用 `PreloadForCaptureAsync`，把模型重载隐藏在框选拖拽阶段；若当前模型已加载则顺延空闲倒计时防止拖拽途中被释放；若实时翻译等场景正在持有或保活其他语言模型则跳过，避免误逐出。
+  - **翻译与取色/背景修复并行及耗时日志修正**：
+    - `src/OverTranslate/Views/MainWindow.xaml.cs`：OCR 完成后立刻发出翻译请求，让气泡取色（`SourceTextColorSampler`）与背景修复（`CaptureBubbleBackdrop`）与网络 RTT 并行；通过 `finally` 准确记录纯翻译请求耗时（修正失败路径总记为 `translate 0 ms` 的问题），并在成功/失败日志中补充 `provider`。
+- **对应测试**：
+  - `src/OverTranslate.Tests/CaptureOcrPerformanceTests.cs`
+- **合并策略**：
+  - 若上游改进 `RapidOcrNet` 批处理并行或引入原生截图预加载，按 `AGENTS.md` 对比耗时、内存与结果一致性后决定采纳或最小融合。
+
+---
+
+### 4. 截图翻译自定义字体选择器
 
 - **状态**：长期保留
 - **意图与约束**：
@@ -84,7 +108,7 @@
 
 ---
 
-### 4. 截图翻译 OCR 阶段统一显示「翻译中」状态
+### 5. 截图翻译 OCR 阶段统一显示「翻译中」状态
 
 - **状态**：长期保留
 - **意图与约束**：
@@ -96,7 +120,7 @@
 
 ---
 
-### 5. 项目内自托管的本地 Velopack 打包工具缓存
+### 6. 项目内自托管的本地 Velopack 打包工具缓存
 
 - **状态**：长期保留
 - **意图与约束**：
@@ -174,7 +198,7 @@ git log --first-parent --no-merges --oneline upstream/main..HEAD
 
 ```powershell
 # 先跑定制核心回归测试
-dotnet test src/OverTranslate.slnx --configuration Release --filter "FullyQualifiedName~SelectedProviderRoutingTests|FullyQualifiedName~GoogleConnectionKeepAliveTests|FullyQualifiedName~GoogleTranslateHtmlProviderTests|FullyQualifiedName~CaptureTranslationFontTests|FullyQualifiedName~SettingsParsingTests|FullyQualifiedName~CaptureReframeTests|FullyQualifiedName~DictionaryLookupTests|FullyQualifiedName~EngineProtocolTests|FullyQualifiedName~LookupProtocolTests|FullyQualifiedName~TranslationCancellationTests|FullyQualifiedName~ToolbarLabelPanelTests"
+dotnet test src/OverTranslate.slnx --configuration Release --filter "FullyQualifiedName~SelectedProviderRoutingTests|FullyQualifiedName~GoogleConnectionKeepAliveTests|FullyQualifiedName~GoogleTranslateHtmlProviderTests|FullyQualifiedName~CaptureOcrPerformanceTests|FullyQualifiedName~MixedScriptRescueTests|FullyQualifiedName~CaptureTranslationFontTests|FullyQualifiedName~SettingsParsingTests|FullyQualifiedName~CaptureReframeTests|FullyQualifiedName~DictionaryLookupTests|FullyQualifiedName~EngineProtocolTests|FullyQualifiedName~LookupProtocolTests|FullyQualifiedName~TranslationCancellationTests|FullyQualifiedName~ToolbarLabelPanelTests"
 
 # 再跑完整测试集
 dotnet test src/OverTranslate.slnx --configuration Release
@@ -183,5 +207,5 @@ dotnet test src/OverTranslate.slnx --configuration Release
 ### 5. 收尾更新本清单
 
 - 更新顶部「上次同步上游基线」与「上次同步合并提交」；
-- 核对 `.github/workflows/release.yml` 中 `velopack` 版本是否变动（对应第 5 节）；
+- 核对 `.github/workflows/release.yml` 中 `velopack` 版本是否变动（对应第 6 节）；
 - 将确认由上游完整替代的条目移入「已退役的历史定制」或删除；融合方案同步更新保留差异与理由。

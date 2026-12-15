@@ -373,10 +373,45 @@ public abstract class BatchTranslator(HttpClient http) : ITextTranslator
                 indices.Add(suspects[k].Index);
             }
 
-            foreach (var (language, indices) in byLanguage)
+            if (byLanguage.Count == 1)
             {
+                var (language, indices) = byLanguage.First();
                 var again = await SendCheckedAsync(
                     indices.Select(i => pieces[i]).ToList(), targetLanguage, language, cancellationToken);
+                ApplyRescued(language, indices, again);
+            }
+            else if (byLanguage.Count > 1)
+            {
+                var rescues = await Task.WhenAll(byLanguage.Select(async group =>
+                {
+                    try
+                    {
+                        var again = await SendCheckedAsync(
+                            group.Value.Select(i => pieces[i]).ToList(), targetLanguage, group.Key, cancellationToken);
+                        return (Language: group.Key, Indices: group.Value, Answers: again, Error: (Exception?)null);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        return (Language: group.Key, Indices: group.Value, Answers: (TextTranslation?[]?)null, Error: ex);
+                    }
+                }));
+
+                foreach (var rescue in rescues)
+                {
+                    if (rescue.Answers is not null)
+                        ApplyRescued(rescue.Language, rescue.Indices, rescue.Answers);
+                    else if (rescue.Error is not null)
+                        Log.Info("{Engine}：混排文字重送失敗（{Reason}）",
+                            Name, rescue.Error is TranslationEngineException ? rescue.Error.Message : rescue.Error.GetType().Name);
+                }
+            }
+
+            void ApplyRescued(string language, List<int> indices, TextTranslation?[] again)
+            {
                 for (var k = 0; k < indices.Count; k++)
                 {
                     if (Unanswered(pieces[indices[k]], again[k])) continue;
