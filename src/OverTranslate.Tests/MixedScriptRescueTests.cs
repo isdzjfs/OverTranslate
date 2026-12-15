@@ -199,7 +199,9 @@ public class MixedScriptRescueTests
                 {
                     Clause => new[] { "她一直在等你", "en" },
                     frenchClause => ["她一直在等朋友", "fr"],
-                    _ => [t, "zh-CN"],
+                    // Traditional Chinese labels left untouched with Google Web's "en" misreport
+                    // on a Simplified Chinese target cannot safely direct-splice, so step 3 runs.
+                    _ => [t, "en"],
                 })));
             }
 
@@ -225,11 +227,374 @@ public class MixedScriptRescueTests
         Assert.True(answers[1].Untranslated);
     }
 
+    // ---- S4-02: Direct probe reuse, fallback guardrails & technical-token exclusion -------
+
+    [Fact]
+    public async Task GoogleWeb_SingleClauseMatchingTargetChinese_ReusesProbeInTwoRequests()
+    {
+        const string source = "提示：Press any key to continue";
+        const string clause = "Press any key to continue";
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t => t switch
+            {
+                "Hello" => new[] { "你好", "en" },
+                clause => ["按任意键继续", "en"],
+                _ => [t, "zh-CN"],
+            })));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answers = await engine.TranslateAsync(["Hello", source], "zh-CN");
+
+        Assert.Equal(["你好", "提示：按任意键继续"], answers.Select(a => a.Text));
+        Assert.Equal("en", answers[1].DetectedLanguage);
+        Assert.All(answers, a => Assert.False(a.Untranslated));
+        Assert.Equal(2, sent.Count);
+        Assert.Equal("auto", sent[0].Source);
+        Assert.Equal("auto", sent[1].Source);
+        Assert.Equal(new[] { clause }, sent[1].Texts);
+    }
+
+    [Theory]
+    [InlineData("提示：Press any key to continue.", "按任意键继续", "zh-CN", "提示：按任意键继续。")]
+    [InlineData("提示：Press any key to continue.", "按任意键继续。", "zh-CN", "提示：按任意键继续。")]
+    [InlineData("提示：Are you sure you want to exit?", "你确定要退出吗", "zh-CN", "提示：你确定要退出吗？")]
+    [InlineData("提示：Are you sure you want to exit?", "你确定要退出吗？", "zh-CN", "提示：你确定要退出吗？")]
+    [InlineData("提示：Do not close this window!", "不要关闭此窗口", "zh-CN", "提示：不要关闭此窗口！")]
+    [InlineData("提示：Press any key to continue...", "按任意键继续", "zh-CN", "提示：按任意键继续...")]
+    public async Task GoogleWeb_SingleClauseWithTrailingPunctuation_SplicesCleanlyInTwoRequests(
+        string source, string probeTranslation, string target, string expected)
+    {
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t =>
+                t == source
+                    ? new[] { t, target }
+                    : [probeTranslation, "en"])));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([source], target));
+
+        Assert.Equal(expected, answer.Text);
+        Assert.Equal("en", answer.DetectedLanguage);
+        Assert.False(answer.Untranslated);
+        Assert.Equal(2, sent.Count);
+    }
+
+    // zh-Hant -> zh-Hans: Google Web converts the Traditional Chinese label to Simplified in
+    // RTT #1 while misreporting "en". Because the Han label is already converted, splicing the
+    // probe's Simplified translation is provably safe and finishes in 2 RTTs.
+    [Fact]
+    public async Task GoogleWeb_TraditionalToSimplifiedLabelConvertedWithEnMisreport_ReusesProbeInTwoRequests()
+    {
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t => t switch
+            {
+                Mixed => new[] { "角色名称：艾莉丝 She has been waiting for you since morning.", "en" },
+                Clause => ["她从早上就在等你了", "en"],
+                _ => [t, "en"],
+            })));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([Mixed], "zh-CN"));
+
+        Assert.Equal("角色名称：艾莉丝 她从早上就在等你了。", answer.Text);
+        Assert.Equal("en", answer.DetectedLanguage);
+        Assert.False(answer.Untranslated);
+        Assert.Equal(2, sent.Count);
+    }
+
+    // zh-Hant -> zh-Hans where RTT #1 did NOT convert the Traditional label (left untouched with
+    // "en" misreport): direct splice would leave Traditional Han unconverted, so step 3 MUST run.
+    [Fact]
+    public async Task GoogleWeb_TraditionalToSimplifiedLabelUntouchedWithEnMisreport_FallsBackToThreeRequests()
+    {
+        const string simplifiedRescued = "角色名称：艾莉丝 她从早上就在等你了。";
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            if (sl != "auto")
+                return Json(JsonSerializer.Serialize(texts.Select(_ => simplifiedRescued)));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t => t switch
+            {
+                Clause => new[] { "她从早上就在等你了", "en" },
+                _ => [t, "en"],
+            })));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([Mixed], "zh-CN"));
+
+        Assert.Equal(simplifiedRescued, answer.Text);
+        Assert.Equal("en", answer.DetectedLanguage);
+        Assert.False(answer.Untranslated);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("en", sent[2].Source);
+        Assert.Equal(new[] { Mixed }, sent[2].Texts);
+    }
+
+    [Fact]
+    public async Task GoogleWeb_SimplifiedToTraditionalUntouched_FallsBackToThreeRequests()
+    {
+        const string source = "角色名称：艾莉丝 She has been waiting for you since morning.";
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            if (sl != "auto")
+                return Json(JsonSerializer.Serialize(texts.Select(_ => Rescued)));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t => t switch
+            {
+                Clause => new[] { "她從早上就在等你了", "en" },
+                _ => [t, "zh-CN"],
+            })));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([source], "zh-TW"));
+
+        Assert.Equal(Rescued, answer.Text);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("en", sent[2].Source);
+    }
+
+    [Fact]
+    public async Task GoogleWeb_MultiClauseMixedText_FallsBackToThreeRequests()
+    {
+        const string source = "提示：Press any key to continue，然後 Click the start button now";
+        const string fullRescued = "提示：按任意键继续，然后立即点击开始按钮";
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            if (sl != "auto")
+                return Json(JsonSerializer.Serialize(texts.Select(_ => fullRescued)));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t =>
+                t == source
+                    ? new[] { t, "zh-CN" }
+                    : ["按任意键继续", "en"])));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([source], "zh-CN"));
+
+        Assert.Equal(fullRescued, answer.Text);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("en", sent[2].Source);
+        Assert.Equal(new[] { source }, sent[2].Texts);
+    }
+
+    [Theory]
+    [InlineData("キャラ名：アリス She has been waiting.", "zh-TW", "角色名：愛麗絲 她一直在等。")]
+    [InlineData("캐릭터：앨리스 She has been waiting.", "zh-CN", "角色：爱丽丝 她一直在等。")]
+    [InlineData("提示：Привет She has been waiting.", "zh-CN", "提示：你好 她一直在等。")]
+    public async Task GoogleWeb_KanaOrHangulPlusEnglishToChinese_FallsBackToThreeRequests(
+        string source, string target, string fullRescued)
+    {
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            if (sl != "auto")
+                return Json(JsonSerializer.Serialize(texts.Select(_ => fullRescued)));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t =>
+                t == source
+                    ? new[] { t, target }
+                    : ["她一直在等", "en"])));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([source], target));
+
+        Assert.Equal(fullRescued, answer.Text);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("en", sent[2].Source);
+        Assert.Equal(new[] { source }, sent[2].Texts);
+    }
+
+    [Fact]
+    public async Task GoogleWeb_AmbiguousRepeatedClause_FallsBackToThreeRequests()
+    {
+        const string source = "提示：Press any key to continue — Press any key to continue";
+        const string fullRescued = "提示：按任意键继续 — 按任意键继续";
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            if (sl != "auto")
+                return Json(JsonSerializer.Serialize(texts.Select(_ => fullRescued)));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t =>
+                t == source
+                    ? new[] { t, "zh-CN" }
+                    : ["按任意键继续", "en"])));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([source], "zh-CN"));
+
+        Assert.Equal(fullRescued, answer.Text);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("en", sent[2].Source);
+    }
+
+    [Fact]
+    public async Task GoogleWeb_UnchangedProbeTranslation_FallsBackToThreeRequests()
+    {
+        const string source = "提示：Press any key to continue";
+        const string fullRescued = "提示：按任意键继续";
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            if (sl != "auto")
+                return Json(JsonSerializer.Serialize(texts.Select(_ => fullRescued)));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t =>
+                t == source
+                    ? new[] { t, "zh-CN" }
+                    : [t, "en"])));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([source], "zh-CN"));
+
+        Assert.Equal(fullRescued, answer.Text);
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("en", sent[2].Source);
+    }
+
+    [Fact]
+    public async Task GoogleWeb_MixedBatchOfSafeAndUnsafeSuspects_SplicesSafeAndOnlyResendsUnsafe()
+    {
+        const string safe = "提示：Press any key to continue";
+        const string unsafeMulti = "注意：Open the main menu，然后 Click the start button now";
+        const string unsafeRescued = "注意：打开主菜单，然后立即点击开始按钮";
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+
+            if (sl != "auto")
+                return Json(JsonSerializer.Serialize(texts.Select(_ => unsafeRescued)));
+
+            return Json(JsonSerializer.Serialize(texts.Select(t => t switch
+            {
+                "Press any key to continue" => new[] { "按任意键继续", "en" },
+                "Click the start button now" => ["立即点击开始按钮", "en"],
+                _ => [t, "zh-CN"],
+            })));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answers = await engine.TranslateAsync([safe, unsafeMulti], "zh-CN");
+
+        Assert.Equal(["提示：按任意键继续", unsafeRescued], answers.Select(a => a.Text));
+        Assert.All(answers, a => Assert.False(a.Untranslated));
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("en", sent[2].Source);
+        Assert.Equal(new[] { unsafeMulti }, sent[2].Texts);
+    }
+
+    [Theory]
+    [InlineData("請參閱 https://docs.microsoft.com/en-us/dotnet/core/introduction 文件")]
+    [InlineData("連結：http://example.com/a/b https://example.com/c/d www.example.com/e/f")]
+    [InlineData("參考：www.github.com/Hon-Lu/OverTranslate 或 www.google.com/about")]
+    [InlineData(@"路徑：C:\Users\Sen\Documents\GitHub\OverTranslate\src\Program.cs")]
+    [InlineData(@"路徑：C:\Program Files (x86)\Common Files\Microsoft Shared\app.exe")]
+    [InlineData("路徑：C:/Program Files/Common Files/Microsoft Shared/app.exe")]
+    [InlineData(@"共用：\\fileserver\shared\My Saved Documents\readme.txt")]
+    [InlineData("路徑：/usr/local/bin/overtranslate /var/log/app/error.log /etc/hosts")]
+    [InlineData("路徑：~/Documents/projects/overtranslate ./src/main.cs ../lib/util.cs")]
+    [InlineData("選項：--enable-feature --max-retries --output-dir")]
+    [InlineData("用法：tool --verbose --dry-run --config=app.json")]
+    [InlineData("變數：camelCaseIdentifier, snake_case_identifier, PascalCaseIdentifier")]
+    [InlineData("方法：BatchTranslator.TranslateAsync, MixedScriptText.LatinClause, GoogleWebTranslator.SendAsync")]
+    [InlineData("設定：set my_var_name to default_value_here")]
+    [InlineData("錯誤：NullReferenceException in BatchTranslator.TranslateAsync")]
+    public void LatinClause_ExcludesNonProseTechnicalTokens(string text)
+    {
+        Assert.Null(MixedScriptText.LatinClause(text));
+    }
+
+    [Theory]
+    [InlineData("提示：Connect your GitHub account to enable sync.", "Connect your GitHub account to enable sync")]
+    [InlineData("提示：Please update your iPhone settings before continuing.", "Please update your iPhone settings before continuing")]
+    [InlineData("提示：Visit https://example.com/docs to read the full guide.", "to read the full guide")]
+    [InlineData(@"路徑：C:\Users\Alice\file.txt She has been waiting for you since morning.", "She has been waiting for you since morning")]
+    public void LatinClause_StillDetectsRealProseBesideTechnicalTokensOrBrandNames(string text, string expected)
+    {
+        Assert.Equal(expected, MixedScriptText.LatinClause(text));
+    }
+
+    [Fact]
+    public async Task GoogleWeb_TechnicalTokensBesideCjk_DoNotTriggerFalsePositiveRescue()
+    {
+        string[] inputs =
+        [
+            "連結：https://a.example.com/docs https://b.example.com/api www.c.example.com/ref",
+            @"路徑：C:\Program Files (x86)\Common Files\Microsoft Shared\app.exe",
+            "路徑：/usr/local/bin/overtranslate /var/log/app/error.log /etc/hosts",
+            "選項：--enable-feature --max-retries --output-dir",
+            "變數：camelCaseIdentifier, snake_case_identifier, PascalCaseIdentifier",
+        ];
+
+        var sent = new List<(string Source, string[] Texts)>();
+        var handler = new Handler(request =>
+        {
+            var (sl, texts) = ParseWebRequest(request);
+            lock (sent) sent.Add((sl, texts));
+            return Json(JsonSerializer.Serialize(texts.Select(t => new[] { t, "zh-TW" })));
+        });
+        var engine = new GoogleWebTranslator(new HttpClient(handler));
+
+        var answers = await engine.TranslateAsync(inputs, "zh-TW");
+
+        Assert.Single(sent);
+        Assert.Equal(inputs, answers.Select(a => a.Text));
+        Assert.All(answers, a => Assert.False(a.Untranslated));
+    }
+
     // ---- Google (RPC) --------------------------------------------------------------------
 
-    // RPC reports the text as zh-TW, which is the target: what it detected is no help either.
+    // RPC reports the text as zh-TW, which matches the target: with a single Latin clause,
+    // reusing the probe's translation produces the exact result in 2 RTTs without re-sending Mixed.
     [Fact]
-    public async Task GoogleRpc_AMixedTextLeftAsItWas_IsAskedAgainInItsSentencesLanguage()
+    public async Task GoogleRpc_AMixedTextLeftAsItWas_ReusesProbeWhenTargetMatches()
     {
         var sent = new List<(string Source, string Text)>();
         var handler = new Handler(request =>
@@ -254,7 +619,42 @@ public class MixedScriptRescueTests
         var answers = await engine.TranslateAsync(["Hello", Mixed], "zh-TW");
 
         Assert.Equal(["你好", Rescued], answers.Select(a => a.Text));
-        Assert.Equal([("auto", "Hello"), ("auto", Mixed), ("auto", Clause), ("en", Mixed)], sent);
+        Assert.Equal("en", answers[1].DetectedLanguage);
+        Assert.All(answers, a => Assert.False(a.Untranslated));
+        Assert.Equal([("auto", "Hello"), ("auto", Mixed), ("auto", Clause)], sent);
+    }
+
+    [Fact]
+    public async Task GoogleRpc_AMultiClauseMixedText_StillFallsBackToThirdRequest()
+    {
+        const string multi = "角色名稱：艾莉絲 She has been waiting for you，而且 Please hurry up right now.";
+        const string multiClause = "She has been waiting for you";
+        const string rescued = "角色名稱：艾莉絲 她一直在等你，而且請現在趕快過來。";
+        var sent = new List<(string Source, string Text)>();
+        var handler = new Handler(request =>
+        {
+            var calls = RpcCalls(request.Body);
+            lock (sent) sent.AddRange(calls.Select(c => (c.Source, c.Text)));
+
+            return Text(")]}'\n\n" + JsonSerializer.Serialize(calls.Select((call, i) => new object?[]
+            {
+                "wrb.fr", "MkEWBc",
+                call switch
+                {
+                    { Source: "en" } => RpcData(rescued, "en"),
+                    { Text: multiClause } => RpcData("她一直在等你", "en"),
+                    _ => RpcData(call.Text, "zh-TW"),
+                },
+                null, null, null, (i + 1).ToString(),
+            })));
+        });
+        var engine = new GoogleRpcTranslator(new HttpClient(handler));
+
+        var answer = Assert.Single(await engine.TranslateAsync([multi], "zh-TW"));
+
+        Assert.Equal(rescued, answer.Text);
+        Assert.Equal("en", answer.DetectedLanguage);
+        Assert.Equal([("auto", multi), ("auto", multiClause), ("en", multi)], sent);
     }
 
     // ---- Helpers -------------------------------------------------------------------------
@@ -328,6 +728,12 @@ public class MixedScriptRescueTests
             "zh-TW", 1, detected,
         },
     });
+
+    private static (string Source, string[] Texts) ParseWebRequest((string Uri, string Body) request) =>
+    (
+        request.Uri.Split("sl=")[1].Split('&')[0],
+        request.Body.Split('&').Select(field => Uri.UnescapeDataString(field["q=".Length..].Replace('+', ' '))).ToArray()
+    );
 
     private static HttpResponseMessage Json(string body) =>
         new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };

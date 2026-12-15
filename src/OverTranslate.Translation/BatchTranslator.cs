@@ -163,15 +163,39 @@ public abstract class BatchTranslator(HttpClient http) : ITextTranslator
         cancellationToken.ThrowIfCancellationRequested();
         if (texts.Count == 0) return [];
 
-        var chunks = texts
-            .Select(text => IsBlank(text) ? [] : Split(text))
+        // Deduplicate exact non-blank texts within the batch before chunking and packing so
+        // repeated UI labels are only sent (and rescued) once, while preserving first-seen order.
+        var uniqueTexts = new List<string>(texts.Count);
+        var uniqueByText = new Dictionary<string, int>(texts.Count, StringComparer.Ordinal);
+        var textToUnique = new int[texts.Count];
+        for (var t = 0; t < texts.Count; t++)
+        {
+            var text = texts[t];
+            if (IsBlank(text))
+            {
+                textToUnique[t] = -1;
+                continue;
+            }
+
+            if (!uniqueByText.TryGetValue(text, out var uniqueIndex))
+            {
+                uniqueIndex = uniqueTexts.Count;
+                uniqueByText[text] = uniqueIndex;
+                uniqueTexts.Add(text);
+            }
+
+            textToUnique[t] = uniqueIndex;
+        }
+
+        var chunks = uniqueTexts
+            .Select(Split)
             .ToList();
 
-        // Every piece of every text, in order, remembering whose it is.
+        // Every piece of every unique text, in order, remembering whose it is.
         var pieces = new List<(int Text, int Piece, string Content)>();
-        for (var t = 0; t < texts.Count; t++)
-            for (var p = 0; p < chunks[t].Count; p++)
-                pieces.Add((t, p, chunks[t][p].Text));
+        for (var u = 0; u < uniqueTexts.Count; u++)
+            for (var p = 0; p < chunks[u].Count; p++)
+                pieces.Add((u, p, chunks[u][p].Text));
 
         var requests = Pack(pieces.Select(piece => piece.Content).ToList());
         var answers = await Task.WhenAll(requests.Select(range =>
@@ -179,8 +203,8 @@ public abstract class BatchTranslator(HttpClient http) : ITextTranslator
                 targetLanguage, sourceLanguage, cancellationToken)));
 
         var translated = chunks.Select(c => new string[c.Count]).ToList();
-        var detected = new string[texts.Count];
-        var untranslated = new bool[texts.Count];
+        var detected = new string[uniqueTexts.Count];
+        var untranslated = new bool[uniqueTexts.Count];
         for (var r = 0; r < requests.Count; r++)
         {
             for (var k = 0; k < requests[r].Count; k++)
@@ -196,17 +220,28 @@ public abstract class BatchTranslator(HttpClient http) : ITextTranslator
             }
         }
 
-        var results = new TextTranslation[texts.Count];
-        for (var t = 0; t < texts.Count; t++)
+        var uniqueResults = new TextTranslation[uniqueTexts.Count];
+        for (var u = 0; u < uniqueTexts.Count; u++)
         {
-            results[t] = chunks[t].Count switch
+            uniqueResults[u] = chunks[u].Count switch
             {
                 // Nothing to translate: the text stands for itself, which is also what every
                 // engine answers when handed one.
-                0 => new TextTranslation(texts[t], ""),
-                1 => new TextTranslation(translated[t][0], detected[t] ?? ""),
-                _ => new TextTranslation(TranslationRequestChunks.Join(chunks[t], translated[t]), detected[t] ?? ""),
-            } with { Untranslated = untranslated[t] };
+                0 => new TextTranslation(uniqueTexts[u], ""),
+                1 => new TextTranslation(translated[u][0], detected[u] ?? ""),
+                _ => new TextTranslation(TranslationRequestChunks.Join(chunks[u], translated[u]), detected[u] ?? ""),
+            } with { Untranslated = untranslated[u] };
+        }
+
+        // Expand back to every original index so caller order, Untranslated flags and
+        // DetectedLanguage.Vote weights stay identical to sending duplicates.
+        var results = new TextTranslation[texts.Count];
+        for (var t = 0; t < texts.Count; t++)
+        {
+            var uniqueIndex = textToUnique[t];
+            results[t] = uniqueIndex < 0
+                ? new TextTranslation(texts[t], "")
+                : uniqueResults[uniqueIndex];
         }
 
         if (chunks.Any(c => c.Count > 1))
@@ -351,26 +386,56 @@ public abstract class BatchTranslator(HttpClient http) : ITextTranslator
         var pending = suspects.Select(suspect => suspect.Index).ToHashSet();
         try
         {
-            var probed = await SendCheckedAsync(
-                suspects.Select(suspect => suspect.Clause).ToList(), targetLanguage, null, cancellationToken);
+            // Deduplicate identical extracted clauses across distinct suspect pieces.
+            var uniqueClauses = new List<string>(suspects.Count);
+            var clauseToUnique = new Dictionary<string, int>(suspects.Count, StringComparer.Ordinal);
+            var suspectToClause = new int[suspects.Count];
+            for (var k = 0; k < suspects.Count; k++)
+            {
+                var clause = suspects[k].Clause;
+                if (!clauseToUnique.TryGetValue(clause, out var clauseIndex))
+                {
+                    clauseIndex = uniqueClauses.Count;
+                    clauseToUnique[clause] = clauseIndex;
+                    uniqueClauses.Add(clause);
+                }
 
+                suspectToClause[k] = clauseIndex;
+            }
+
+            var probed = await SendCheckedAsync(uniqueClauses, targetLanguage, null, cancellationToken);
+
+            var splicedCount = 0;
             var byLanguage = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
             for (var k = 0; k < suspects.Count; k++)
             {
-                if (probed[k] is not { } probe) continue;   // refused: stays pending
+                if (probed[suspectToClause[k]] is not { } probe) continue;   // refused: stays pending
+
+                var (index, clause) = suspects[k];
 
                 // A sentence that is in the language asked for, or in none the engine can name, was
                 // left because there was nothing to do.
                 var language = probe.DetectedLanguage;
                 if (language.Length == 0 || MixedScriptText.SameLanguage(language, targetLanguage))
                 {
-                    pending.Remove(suspects[k].Index);
+                    pending.Remove(index);
+                    continue;
+                }
+
+                // Reuse the probe translation directly when provably safe (single Latin clause,
+                // unambiguous match, surrounding non-Latin text already in target language) to
+                // avoid the third serial RTT.
+                if (MixedScriptText.TrySpliceProbe(pieces[index], answers[index]!, clause, probe, targetLanguage, out var spliced))
+                {
+                    answers[index] = new TextTranslation(spliced, language);
+                    pending.Remove(index);
+                    splicedCount++;
                     continue;
                 }
 
                 if (!byLanguage.TryGetValue(language, out var indices))
                     byLanguage[language] = indices = [];
-                indices.Add(suspects[k].Index);
+                indices.Add(index);
             }
 
             if (byLanguage.Count == 1)
@@ -420,8 +485,11 @@ public abstract class BatchTranslator(HttpClient http) : ITextTranslator
                 }
             }
 
-            Log.Debug("{Engine}：{Count} 格混排文字的句子沒翻，依句子的語言重送",
-                Name, byLanguage.Sum(group => group.Value.Count));
+            if (splicedCount > 0)
+                Log.Debug("{Engine}：{Count} 格混排文字直接複用探測譯文，略過第三次重送", Name, splicedCount);
+            if (byLanguage.Count > 0)
+                Log.Debug("{Engine}：{Count} 格混排文字的句子沒翻，依句子的語言重送",
+                    Name, byLanguage.Sum(group => group.Value.Count));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

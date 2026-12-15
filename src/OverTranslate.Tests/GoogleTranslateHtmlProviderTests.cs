@@ -171,9 +171,32 @@ public class GoogleTranslateHtmlProviderTests
     }
 
     [Fact]
-    public async Task Failed_optional_retry_keeps_the_successful_first_response()
+    public async Task Auto_source_reuses_probe_translation_for_single_clause_mixed_sentence_in_two_requests()
     {
         const string source = "The suggestion chips of the player's Gemini bottom sheet (总结视频 / 推荐相关内容)";
+        using var handler = new MixedLanguageHandler();
+        using var http = new HttpClient(handler);
+        var provider = new EngineProvider(new GoogleChromeTranslator(http, () => "test-web-client-key"));
+
+        var (translated, detected) = await provider.TranslateAsync(
+            [new OcrTextBlock(source, new System.Windows.Rect())], "AUTO", "ZH-HANS", "");
+
+        var block = Assert.Single(translated);
+        Assert.Equal("播放器的建议选项 (总结视频 / 推荐相关内容)", block.TranslatedText);
+        Assert.False(block.Untranslated);
+        Assert.Equal("EN", detected);
+        Assert.Equal(new[] { "auto", "auto" }, handler.Sources);
+        Assert.Equal(source.Replace("'", "&#39;"), handler.Texts[0]);
+        Assert.Equal("The suggestion chips of the player's Gemini bottom sheet".Replace("'", "&#39;"),
+            handler.Texts[1]);
+    }
+
+    [Fact]
+    public async Task Failed_optional_retry_keeps_the_successful_first_response()
+    {
+        // Contains an extra Latin word ("server") outside the longest clause, so direct probe
+        // splicing is skipped and the third request must run; if it fails, keep the first answer.
+        const string source = "The suggestion chips of the player's Gemini bottom sheet (总结视频 / 推荐相关内容 / server &#x20;";
         using var handler = new MixedLanguageHandler(failRetry: true);
         using var http = new HttpClient(handler);
         var provider = new EngineProvider(new GoogleChromeTranslator(http, () => "test-web-client-key"));
@@ -181,7 +204,9 @@ public class GoogleTranslateHtmlProviderTests
         var (translated, _) = await provider.TranslateAsync(
             [new OcrTextBlock(source, new System.Windows.Rect())], "AUTO", "ZH-HANS", "");
 
-        Assert.Equal(source, translated.Single().TranslatedText);
+        var block = Assert.Single(translated);
+        Assert.Equal(source, block.TranslatedText);
+        Assert.True(block.Untranslated);
         Assert.Equal(new[] { "auto", "auto", "en" }, handler.Sources);
     }
 
