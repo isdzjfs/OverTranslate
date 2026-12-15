@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Drawing;
 using System.Windows;
+using Microsoft.ML.OnnxRuntime;
 using OverTranslate.Services;
 using OverTranslate.Services.Ocr;
 using RapidOcrNet;
@@ -298,5 +300,317 @@ public class CaptureOcrPerformanceTests
                 Assert.Equal(expected.B, actual.Blue);
                 Assert.Equal(expected.A, actual.Alpha);
             }
+    }
+
+    [Fact]
+    public void Grouper_YOrderPruningAndLazyLooselySetProse_PreserveExactGroupingAndDecisions()
+    {
+        static OcrTextBlock Line(string text, double x, double y, double w, double h) =>
+            new(text, new Rect(x, y, w, h), LayoutScript: OcrLayoutScript.Latin,
+                LayoutBounds: new Rect(x, y, w, h), LayoutGlyphHeight: h * 0.72);
+
+        // 1. Loosely-set prose column (advance ~1.5x > SolidLineAdvance 1.24, <= LooseProseMaxAdvance 1.65)
+        //    with >= 4 column samples so IsLooselySetProse joins them AND reports "regular prose leading".
+        var blocks = new List<OcrTextBlock>
+        {
+            Line("This is the first long line of a loosely set web article paragraph", 40, 100, 620, 20),
+            Line("and this is the second long line continuing the same web paragraph", 40, 130, 610, 20),
+            Line("followed by the third long line maintaining the exact column rhythm", 40, 160, 615, 20),
+            Line("and the fourth long line keeping the regular web leading cadence", 40, 190, 605, 20),
+            Line("while the fifth long line finishes the loosely set prose column", 40, 220, 600, 20),
+            // 2. Intervening short badge placed between two aligned headlines in a second column
+            //    to verify NothingLiesBetween Y-band pruning catches intervening lines accurately.
+            Line("First headline in column two", 760, 100, 280, 20),
+            Line("BADGE", 800, 122, 70, 14),
+            Line("second line below badge", 760, 138, 180, 20),
+            // 3. Unresolved same-row fragment to verify HasUnresolvedRowFragment Y-band pruning.
+            Line("Left column label", 40, 320, 180, 20),
+            Line("Right fragment", 260, 320, 140, 20),
+            Line("Wide line spanning under both columns below", 40, 344, 380, 20),
+        };
+
+        // Add distant filler rows above and below to exercise Y-band binary-search skipping.
+        for (var i = 0; i < 30; i++)
+            blocks.Add(Line($"Distant item {i}", 40, 500 + i * 32, 160, 20));
+
+        var decisions = new List<OcrTextBlockGrouper.NextLineDecision>();
+        var groupedWithDecisions = OcrTextBlockGrouper.Group(blocks, GroupingProfile.General, decisions);
+        var groupedWithoutDecisions = OcrTextBlockGrouper.Group(blocks, GroupingProfile.General);
+
+        Assert.Equal(groupedWithDecisions.Select(b => b.Text), groupedWithoutDecisions.Select(b => b.Text));
+        Assert.Contains(groupedWithDecisions, b => b.Text.Contains("first long line") && b.Text.Contains("fifth long line"));
+        Assert.Contains(decisions, d => d.Joined && d.Rule == "regular prose leading");
+        Assert.DoesNotContain(groupedWithDecisions, b => b.Text.Contains("First headline") && b.Text.Contains("second line below badge"));
+        Assert.DoesNotContain(groupedWithDecisions, b => b.Text.Contains("Left column label") && b.Text.Contains("Wide line spanning"));
+    }
+
+    [Fact]
+    public void SessionOptions_EnableOrtAll_SingleInterOp_AndPreserveArenaAndThreadCap()
+    {
+        using var det = OnnxOcrEngine.CreateDetectorSessionOptions();
+        using var rec = OnnxOcrEngine.CreateRecognizerSessionOptions();
+
+        Assert.Equal(GraphOptimizationLevel.ORT_ENABLE_ALL, det.GraphOptimizationLevel);
+        Assert.Equal(ExecutionMode.ORT_SEQUENTIAL, det.ExecutionMode);
+        Assert.Equal(1, det.InterOpNumThreads);
+        Assert.InRange(det.IntraOpNumThreads, OcrThreadBudget.MinThreads, OcrThreadBudget.MaxThreads);
+        Assert.False(det.EnableCpuMemArena);
+
+        Assert.Equal(GraphOptimizationLevel.ORT_ENABLE_ALL, rec.GraphOptimizationLevel);
+        Assert.Equal(ExecutionMode.ORT_SEQUENTIAL, rec.ExecutionMode);
+        Assert.Equal(1, rec.InterOpNumThreads);
+        Assert.InRange(rec.IntraOpNumThreads, OcrThreadBudget.MinThreads, OcrThreadBudget.MaxThreads);
+        Assert.True(rec.EnableCpuMemArena);
+    }
+
+    [Fact]
+    public async Task OnnxOcrEngine_SkipsClsOnnx_RetainsSharedDetectorAcrossLanguageSwitches_AndReleasesOnIdle()
+    {
+        // RapidOcrRuntime holds only TextDetector + TextRecognizer (no RapidOcr wrapper or TextClassifier/cls.onnx).
+        var runtimeProps = typeof(OnnxOcrEngine.RapidOcrRuntime).GetProperties();
+        Assert.DoesNotContain(runtimeProps, p => p.PropertyType == typeof(TextClassifier) || p.PropertyType == typeof(RapidOcr));
+        Assert.Contains(runtimeProps, p => p.PropertyType == typeof(TextDetector));
+        Assert.Contains(runtimeProps, p => p.PropertyType == typeof(TextRecognizer));
+
+        using var engine = new OnnxOcrEngine(
+            detectorLoader: null,
+            recognizerLoader: null,
+            idleReleaseDelay: TimeSpan.FromMilliseconds(200));
+
+        // 1. Cold load CJK -> loads both det (1) and rec (1).
+        await engine.PreloadForCaptureAsync("AUTO");
+        Assert.True(engine.IsLoaded("AUTO"));
+        Assert.Equal(1, engine.DetectorLoadCount);
+        Assert.Equal(1, engine.RecognizerLoadCount);
+        var sharedDetector = engine.LoadedDetector;
+        Assert.NotNull(sharedDetector);
+
+        // 2. Switch to Korean -> keeps the exact same shared TextDetector instance, only swaps rec (2).
+        await engine.PreloadAsync("KO");
+        Assert.True(engine.IsLoaded("KO"));
+        Assert.False(engine.IsLoaded("AUTO"));
+        Assert.Equal(1, engine.DetectorLoadCount);
+        Assert.Equal(2, engine.RecognizerLoadCount);
+        Assert.Same(sharedDetector, engine.LoadedDetector);
+
+        // 3. Switch back to English/CJK and run actual recognition + DetectBoxesOnly -> still same detector!
+        using var sample = RenderSimpleEnglishBitmap("Hello World");
+        var blocks = await engine.RecognizeAsync(sample, "EN");
+        Assert.Equal(1, engine.DetectorLoadCount);
+        Assert.Equal(3, engine.RecognizerLoadCount);
+        Assert.Same(sharedDetector, engine.LoadedDetector);
+        Assert.Contains(blocks, b => b.Text.Contains("Hello", StringComparison.OrdinalIgnoreCase));
+
+        var boxes = engine.DetectBoxesOnly(sample, "EN");
+        Assert.NotEmpty(boxes);
+
+        // 4. After idle timeout, BOTH recognizer and shared detector must be released.
+        var released = await WaitUntilAsync(() => engine.LoadedDetector is null && !engine.IsLoaded("EN"), TimeSpan.FromSeconds(5));
+        Assert.True(released, "Expected idle release timer to dispose both recognizer and shared detector");
+        Assert.Null(engine.LoadedDetector);
+
+        // 5. Next load transparently reloads det (2) and rec (4); ReleaseNow() clears both immediately.
+        await engine.PreloadForCaptureAsync("EN");
+        Assert.Equal(2, engine.DetectorLoadCount);
+        Assert.Equal(4, engine.RecognizerLoadCount);
+        Assert.NotNull(engine.LoadedDetector);
+
+        engine.ReleaseNow();
+        Assert.Null(engine.LoadedDetector);
+        Assert.False(engine.IsLoaded("EN"));
+    }
+
+    [Fact]
+    public async Task OnnxOcrEngine_ColdLoad_ParallelizesDetectorAndRecognizer_AndCleansUpOnPartialFailure()
+    {
+        using var bothRunning = new Barrier(2);
+        using var engine = new OnnxOcrEngine(
+            detectorLoader: spec =>
+            {
+                Assert.True(bothRunning.SignalAndWait(TimeSpan.FromSeconds(5)), "Detector and recognizer did not start in parallel");
+                return OnnxOcrEngine.CreateDetector(spec);
+            },
+            recognizerLoader: (recPath, dictPath) =>
+            {
+                Assert.True(bothRunning.SignalAndWait(TimeSpan.FromSeconds(5)), "Detector and recognizer did not start in parallel");
+                return OnnxOcrEngine.CreateRecognizer(recPath, dictPath);
+            },
+            idleReleaseDelay: null);
+
+        await engine.PreloadForCaptureAsync("AUTO");
+        Assert.True(engine.IsLoaded("AUTO"));
+        Assert.Equal(1, engine.DetectorLoadCount);
+        Assert.Equal(1, engine.RecognizerLoadCount);
+
+        // Partial cold-load failure: detector succeeds while recognizer fails -> detector must be disposed,
+        // _loading cleared, and engine left clean for a subsequent load.
+        var shouldFailRec = true;
+        using var partialFailEngine = new OnnxOcrEngine(
+            detectorLoader: OnnxOcrEngine.CreateDetector,
+            recognizerLoader: (recPath, dictPath) =>
+            {
+                if (shouldFailRec)
+                    throw new InvalidOperationException("Simulated recognizer init failure");
+                return OnnxOcrEngine.CreateRecognizer(recPath, dictPath);
+            },
+            idleReleaseDelay: null);
+
+        using var blank = new Bitmap(160, 60);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => partialFailEngine.RecognizeAsync(blank, "EN"));
+        Assert.False(partialFailEngine.IsLoading);
+        Assert.Null(partialFailEngine.LoadedDetector);
+        Assert.Equal(0, partialFailEngine.DetectorLoadCount);
+
+        shouldFailRec = false;
+        await partialFailEngine.RecognizeAsync(blank, "EN");
+        Assert.True(partialFailEngine.IsLoaded("EN"));
+        Assert.Equal(1, partialFailEngine.DetectorLoadCount);
+        Assert.Equal(1, partialFailEngine.RecognizerLoadCount);
+    }
+
+    [Fact]
+    public async Task OnnxOcrEngine_ModelCreation_RunsOutsideSyncLock_AndCoalescesConcurrentCallers()
+    {
+        using var loadEntered = new ManualResetEventSlim(false);
+        using var allowFinish = new ManualResetEventSlim(false);
+
+        using var engine = new OnnxOcrEngine(
+            detectorLoader: OnnxOcrEngine.CreateDetector,
+            recognizerLoader: (recPath, dictPath) =>
+            {
+                loadEntered.Set();
+                Assert.True(allowFinish.Wait(TimeSpan.FromSeconds(10)));
+                return OnnxOcrEngine.CreateRecognizer(recPath, dictPath);
+            },
+            idleReleaseDelay: null);
+
+        var preloadTask = engine.PreloadForCaptureAsync("AUTO");
+        Assert.True(loadEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(engine.IsLoading);
+
+        // SetKeepWarm must acquire _sync immediately without waiting for the blocked ONNX load.
+        var sw = Stopwatch.StartNew();
+        engine.SetKeepWarm(true);
+        engine.SetKeepWarm(false);
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 250, $"SetKeepWarm blocked for {sw.ElapsedMilliseconds}ms while model was loading");
+
+        // A concurrent RecognizeAsync for the same model key ("cjk") must coalesce onto the in-flight load.
+        using var blank = new Bitmap(160, 60);
+        var recognizeTask = engine.RecognizeAsync(blank, "EN");
+        await Task.Delay(30);
+
+        allowFinish.Set();
+        await Task.WhenAll(preloadTask, recognizeTask);
+
+        Assert.False(engine.IsLoading);
+        Assert.True(engine.IsLoaded("EN"));
+        Assert.Equal(1, engine.DetectorLoadCount);
+        Assert.Equal(1, engine.RecognizerLoadCount);
+
+        // ReleaseNow() called while a speculative PreloadForCaptureAsync is in flight must return
+        // immediately and discard the speculative runtime once loading completes.
+        loadEntered.Reset();
+        allowFinish.Reset();
+        engine.ReleaseNow();
+
+        var speculative = engine.PreloadForCaptureAsync("AUTO");
+        Assert.True(loadEntered.Wait(TimeSpan.FromSeconds(5)));
+
+        sw.Restart();
+        engine.ReleaseNow();
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 250, $"ReleaseNow blocked for {sw.ElapsedMilliseconds}ms while model was loading");
+
+        allowFinish.Set();
+        await speculative;
+        Assert.False(engine.IsLoaded("AUTO"));
+        Assert.Null(engine.LoadedDetector);
+    }
+
+    [Fact]
+    public async Task OnnxOcrEngine_DisposeAndReleaseNowRacingInFlightLoads_CleanUpOnceWithoutLeakingDetector()
+    {
+        // 1. Dispose() racing an in-flight AcquireRuntime load disposes new components once and throws ODE.
+        using (var loadEntered = new ManualResetEventSlim(false))
+        using (var allowFinish = new ManualResetEventSlim(false))
+        {
+            var disposedEngine = new OnnxOcrEngine(
+                detectorLoader: OnnxOcrEngine.CreateDetector,
+                recognizerLoader: (recPath, dictPath) =>
+                {
+                    loadEntered.Set();
+                    Assert.True(allowFinish.Wait(TimeSpan.FromSeconds(10)));
+                    return OnnxOcrEngine.CreateRecognizer(recPath, dictPath);
+                },
+                idleReleaseDelay: null);
+
+            using var blank = new Bitmap(160, 60);
+            var recognizeTask = disposedEngine.RecognizeAsync(blank, "EN");
+            Assert.True(loadEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            disposedEngine.Dispose();
+            allowFinish.Set();
+
+            await Assert.ThrowsAsync<ObjectDisposedException>(() => recognizeTask);
+            Assert.False(disposedEngine.IsLoading);
+            Assert.Null(disposedEngine.LoadedDetector);
+        }
+
+        // 2. ReleaseNow() racing a failed language-switch PreloadForCaptureAsync releases the retained
+        //    shared detector immediately instead of leaving it alive until the idle timeout.
+        using (var switchEntered = new ManualResetEventSlim(false))
+        using (var allowFail = new ManualResetEventSlim(false))
+        {
+            var failNext = false;
+            using var engine = new OnnxOcrEngine(
+                detectorLoader: OnnxOcrEngine.CreateDetector,
+                recognizerLoader: (recPath, dictPath) =>
+                {
+                    if (!failNext)
+                        return OnnxOcrEngine.CreateRecognizer(recPath, dictPath);
+                    switchEntered.Set();
+                    Assert.True(allowFail.Wait(TimeSpan.FromSeconds(10)));
+                    throw new InvalidOperationException("Simulated language switch load failure");
+                },
+                idleReleaseDelay: TimeSpan.FromMinutes(1));
+
+            await engine.PreloadForCaptureAsync("AUTO");
+            Assert.NotNull(engine.LoadedDetector);
+
+            failNext = true;
+            var switchTask = engine.PreloadForCaptureAsync("KO");
+            Assert.True(switchEntered.Wait(TimeSpan.FromSeconds(5)));
+
+            engine.ReleaseNow();
+            allowFail.Set();
+            await switchTask;
+
+            Assert.False(engine.IsLoading);
+            Assert.Null(engine.LoadedDetector);
+            Assert.False(engine.IsLoaded("KO"));
+        }
+    }
+
+    private static Bitmap RenderSimpleEnglishBitmap(string text)
+    {
+        var bmp = new Bitmap(320, 80, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(Color.White);
+        using var font = new Font("Segoe UI", 24, System.Drawing.FontStyle.Regular, GraphicsUnit.Pixel);
+        g.DrawString(text, font, System.Drawing.Brushes.Black, new PointF(20, 20));
+        return bmp;
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = Stopwatch.GetTimestamp() + (long)(timeout.TotalSeconds * Stopwatch.Frequency);
+        while (Stopwatch.GetTimestamp() < deadline)
+        {
+            if (condition())
+                return true;
+            await Task.Delay(25);
+        }
+        return condition();
     }
 }

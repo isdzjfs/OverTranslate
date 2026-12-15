@@ -70,6 +70,35 @@ public class SpeakerLineStartGroupingTests
     public void OrdinaryLines_DoNotOpenLikeASpeaker(string text) =>
         Assert.False(SpeakerLineStart.Opens(text));
 
+    [Theory]
+    [InlineData("[21:37] Alice: hi", true)]
+    [InlineData("【9:05】Bob：hello", true)]
+    [InlineData("[GLOBAL] Xa-mul: text", true)]
+    [InlineData("IGLoBAL1 Xa-mul: text", true)]
+    [InlineData("@alice: text", true)]
+    [InlineData("Alice: text", true)]
+    [InlineData("雲中日：這是一句話", true)]
+    [InlineData("this: never give up", false)]
+    [InlineData("他回頭對我說：這不是名字", false)]
+    [InlineData("也就是說：這不是名字", false)]
+    [InlineData("https://example.com", false)]
+    public void StrictPatterns_DistinguishUnmistakableSpeakersFromClauses(string text, bool expected) =>
+        Assert.Equal(expected, SpeakerLineStart.OpensUnmistakably(text));
+
+    [Theory]
+    [InlineData("[GLOBAL] Conor_Braxton:", true, true)]
+    [InlineData("IGLoBAL1 Xa-mul:", true, true)]
+    [InlineData("@alice:", true, true)]
+    [InlineData("雲中日：", true, true)]
+    [InlineData("alice:", true, false)]
+    [InlineData("[GLOBAL] Conor_Braxton: message follows", false, false)]
+    public void BareLabelChecks_MatchOnlyLineEndingWithSpeakerPrefix(
+        string text, bool expectedBare, bool expectedStrictBare)
+    {
+        Assert.Equal(expectedBare, SpeakerLineStart.IsBareLabel(text));
+        Assert.Equal(expectedStrictBare, SpeakerLineStart.IsUnmistakablyBareLabel(text));
+    }
+
     private static OcrTextBlock Row(string text, double y) =>
         new(text, new Rect(0, y, 350, 24), LayoutBounds: new Rect(0, y, 350, 24));
 }

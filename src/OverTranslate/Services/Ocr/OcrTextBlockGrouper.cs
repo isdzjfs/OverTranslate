@@ -70,11 +70,22 @@ internal static class OcrTextBlockGrouper
         }
 
         var sorted = LinesInReadingOrder(blocks, profile, decisions, trace, edges);
+        // Running maximum of LayoutBounds.Bottom over sorted (which is ordered by LayoutBounds.Y ascending),
+        // enabling O(log N) Y-band lower-bound pruning in NothingLiesBetween and HasUnresolvedRowFragment.
+        var prefixMaxBottom = new double[sorted.Count];
+        var maxBottomSoFar = double.NegativeInfinity;
+        for (var i = 0; i < sorted.Count; i++)
+        {
+            var bottom = sorted[i].LayoutBounds.Bottom;
+            if (bottom > maxBottomSoFar)
+                maxBottomSoFar = bottom;
+            prefixMaxBottom[i] = maxBottomSoFar;
+        }
 
         var groups = new List<List<OcrTextBlock>>();
         foreach (var block in sorted)
         {
-            var target = GroupThisLineContinues(groups, block, sorted, profile, decisions, trace);
+            var target = GroupThisLineContinues(groups, block, sorted, prefixMaxBottom, profile, decisions, trace);
             if (target is not null)
                 target.Add(block);
             else
@@ -856,6 +867,7 @@ internal static class OcrTextBlockGrouper
         List<List<OcrTextBlock>> groups,
         OcrTextBlock current,
         IReadOnlyList<OcrTextBlock> lines,
+        double[] prefixMaxBottom,
         GroupingProfile profile,
         List<NextLineDecision>? decisions,
         GroupingTrace? trace)
@@ -875,10 +887,10 @@ internal static class OcrTextBlockGrouper
             if (!isNearestGroup && !IsWithinContinuationReach(previous, current))
                 continue;
 
-            if (!NothingLiesBetween(previous, current, lines))
+            if (!NothingLiesBetween(previous, current, lines, prefixMaxBottom))
                 continue;
 
-            if (!CanJoinNextLine(group, current, profile, decisions, trace, lines))
+            if (!CanJoinNextLine(group, current, profile, decisions, trace, lines, prefixMaxBottom))
                 continue;
 
             var avgHeight = (previous.LayoutBounds.Height + current.LayoutBounds.Height) / 2.0;
@@ -951,20 +963,47 @@ internal static class OcrTextBlockGrouper
     /// taken as the band its quadrilateral covers, measured where the third line is; a level line
     /// is its box, as before.</para>
     /// </remarks>
+    private static int FirstIndexWithBottomGreaterThan(double[] prefixMaxBottom, double threshold)
+    {
+        int lo = 0, hi = prefixMaxBottom.Length;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (prefixMaxBottom[mid] > threshold)
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        return lo;
+    }
+
     private static bool NothingLiesBetween(
-        OcrTextBlock previous, OcrTextBlock current, IReadOnlyList<OcrTextBlock> lines)
+        OcrTextBlock previous, OcrTextBlock current, IReadOnlyList<OcrTextBlock> lines, double[] prefixMaxBottom)
     {
         var left = Math.Max(previous.LayoutBounds.Left, current.LayoutBounds.Left);
         var right = Math.Min(previous.LayoutBounds.Right, current.LayoutBounds.Right);
         if (right <= left)
             return true;
 
-        foreach (var line in lines)
+        // Band(line, x) is linear in x across [left, right], so its extrema occur at the endpoints.
+        // Any line with Bottom <= minPrevBottom cannot have middle > Band(previous, x).Bottom, and
+        // any line with Top >= maxCurrTop cannot have middle < Band(current, x).Top (lines are sorted by Top).
+        var minPrevBottom = Math.Min(Band(previous, left).Bottom, Band(previous, right).Bottom);
+        var maxCurrTop = Math.Max(Band(current, left).Top, Band(current, right).Top);
+        if (maxCurrTop <= minPrevBottom)
+            return true;
+
+        var start = FirstIndexWithBottomGreaterThan(prefixMaxBottom, minPrevBottom);
+        for (var i = start; i < lines.Count; i++)
         {
+            var line = lines[i];
+            var box = line.LayoutBounds;
+            if (box.Y >= maxCurrTop)
+                break;
+
             if (ReferenceEquals(line, previous) || ReferenceEquals(line, current))
                 continue;
 
-            var box = line.LayoutBounds;
             if (box.Right <= left || box.Left >= right)
                 continue;
 
@@ -1001,10 +1040,18 @@ internal static class OcrTextBlockGrouper
     // Check both ends: a full line may also take only half of the next visual row. Separate
     // columns remain independent when the continuation does not cross the neighbouring column.
     private static bool HasUnresolvedRowFragment(
-        OcrTextBlock previous, OcrTextBlock current, IReadOnlyList<OcrTextBlock> lines)
+        OcrTextBlock previous, OcrTextBlock current, IReadOnlyList<OcrTextBlock> lines, double[] prefixMaxBottom)
     {
-        foreach (var other in lines)
+        // SharesVisualRow requires strictly positive vertical overlap with either previous or current.
+        var minTop = Math.Min(previous.LayoutBounds.Top, current.LayoutBounds.Top);
+        var maxBottom = Math.Max(previous.LayoutBounds.Bottom, current.LayoutBounds.Bottom);
+        var start = FirstIndexWithBottomGreaterThan(prefixMaxBottom, minTop);
+        for (var i = start; i < lines.Count; i++)
         {
+            var other = lines[i];
+            if (other.LayoutBounds.Top >= maxBottom)
+                break;
+
             if (ReferenceEquals(other, previous) || ReferenceEquals(other, current)) continue;
             if (Conflicts(previous, current, other) || Conflicts(current, previous, other)) return true;
         }
@@ -1026,18 +1073,23 @@ internal static class OcrTextBlockGrouper
         GroupingProfile profile,
         List<NextLineDecision>? decisions,
         GroupingTrace? trace,
-        IReadOnlyList<OcrTextBlock> lines)
+        IReadOnlyList<OcrTextBlock> lines,
+        double[] prefixMaxBottom)
     {
         var previous = group[^1];
         var paragraphFinal = IsEstablishedParagraphFinalLine(group, current, profile);
-        var looseProse = IsLooselySetProse(previous, current, profile, lines);
-        var (joined, rule) = JudgeNextLine(previous, current, profile, paragraphFinal, looseProse);
-        if (joined && looseProse && LineAdvanceRatio(previous, current) > SolidBarFor(previous, profile))
+        bool? cachedLooseProse = null;
+        bool IsLooseProse() => cachedLooseProse ??= IsLooselySetProse(previous, current, profile, lines);
+
+        var (joined, rule) = JudgeNextLine(previous, current, profile, paragraphFinal, IsLooseProse);
+        if (decisions is not null && joined &&
+            LineAdvanceRatio(previous, current) > SolidBarFor(previous, profile) &&
+            IsLooseProse())
             rule = "regular prose leading";
-        if (joined && paragraphFinal &&
+        if (decisions is not null && joined && paragraphFinal &&
             TextSizeRatio(previous, current) < Math.Min(MinTextSizeRatio, profile.TightlySetMinTextSizeRatio))
             rule = "paragraph final line";
-        if (joined && HasUnresolvedRowFragment(previous, current, lines))
+        if (joined && HasUnresolvedRowFragment(previous, current, lines, prefixMaxBottom))
             (joined, rule) = (false, "unresolved row fragment");
         if (decisions is null)
             return joined;
@@ -1151,7 +1203,7 @@ internal static class OcrTextBlockGrouper
 
     private static (bool Joined, string Rule) JudgeNextLine(
         OcrTextBlock previous, OcrTextBlock current, GroupingProfile profile,
-        bool paragraphFinal = false, bool looseProse = false)
+        bool paragraphFinal, Func<bool> isLooseProse)
     {
         var avgHeight = (previous.LayoutBounds.Height + current.LayoutBounds.Height) / 2.0;
 
@@ -1203,7 +1255,7 @@ internal static class OcrTextBlockGrouper
         if (!isAlignedContinuation)
             return (false, "not aligned enough to continue");
 
-        return SentenceContinuationEvidence(previous, current, profile, sizeRatio, looseProse, japaneseProse);
+        return SentenceContinuationEvidence(previous, current, profile, sizeRatio, isLooseProse, japaneseProse);
     }
 
     /// <summary>
@@ -1282,7 +1334,7 @@ internal static class OcrTextBlockGrouper
 
     private static (bool Joined, string Rule) SentenceContinuationEvidence(
         OcrTextBlock previous, OcrTextBlock current, GroupingProfile profile, double sizeRatio,
-        bool looseProse = false, bool japaneseProse = false)
+        Func<bool> isLooseProse, bool japaneseProse = false)
     {
         var previousText = previous.Text.Trim();
         var currentText = current.Text.Trim();
@@ -1334,7 +1386,7 @@ internal static class OcrTextBlockGrouper
         // Asked before the shape test below because the shape test cannot see them — a paragraph's
         // middle lines are all about as wide as each other, which is the one thing that rule takes
         // as proof that nothing wrapped.
-        if (IsSetSolidUnder(previous, current, profile) || looseProse)
+        if (IsSetSolidUnder(previous, current, profile) || isLooseProse())
             return (true, "set solid");
 
         // A much shorter following line is a common natural wrap shape.
@@ -1503,18 +1555,25 @@ internal static class OcrTextBlockGrouper
             LineAdvanceRatio(previous, current) > LooseProseMaxAdvance)
             return false;
 
-        var column = lines.Where(b => TextSizeRatio(previous, b) >= MinTextSizeRatio && SharesAnEdge(previous, b))
-            .OrderBy(b => b.LayoutBounds.Top).ToArray();
+        // lines is already sorted ascending by LayoutBounds.Y (= Top), so a single pass without
+        // intermediate array allocation or re-sorting visits column members in exact top-down order.
+        OcrTextBlock? upper = null;
         var advances = new List<double>();
-        for (var i = 1; i < column.Length; i++)
+        for (var i = 0; i < lines.Count; i++)
         {
-            var upper = column[i - 1];
-            var lower = column[i];
-            if (!LineMeasure.Spans(upper.LayoutBounds, LineMeasure.WrappedLineMinAspect) ||
-                LineAdvanceRatio(upper, lower) < ColumnLeadingSampleMin ||
-                LineAdvanceRatio(upper, lower) > ColumnLeadingSampleMax)
+            var candidate = lines[i];
+            if (TextSizeRatio(previous, candidate) < MinTextSizeRatio || !SharesAnEdge(previous, candidate))
                 continue;
-            advances.Add(lower.LayoutBounds.Top - upper.LayoutBounds.Top);
+
+            if (upper is not null &&
+                LineMeasure.Spans(upper.LayoutBounds, LineMeasure.WrappedLineMinAspect))
+            {
+                var ratio = LineAdvanceRatio(upper, candidate);
+                if (ratio >= ColumnLeadingSampleMin && ratio <= ColumnLeadingSampleMax)
+                    advances.Add(candidate.LayoutBounds.Top - upper.LayoutBounds.Top);
+            }
+
+            upper = candidate;
         }
         if (advances.Count < MinColumnLeadingSamples)
             return false;

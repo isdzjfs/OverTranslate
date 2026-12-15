@@ -100,6 +100,26 @@ public class TiltedOverlapTests
         Assert.Null(groups[2].Tilt);
     }
 
+    [Fact]
+    public void DensePageWithDistantGroups_QuickRejectsNonOverlappingPairsWithoutChangingVerdict()
+    {
+        var groups = new List<OcrTextBlock>();
+        for (var i = 0; i < 40; i++)
+            groups.Add(Level($"distant-{i}", i * 500, i * 120, 120, 24));
+
+        var above = Level("above", 348, 326, 390, 30);
+        var colliding = Tilted("colliding", 3.1, sheared: true, new Rect(350, 346, 390, 54), new Rect(345, 351, 395, 43));
+        var isolatedTilted = Tilted("isolated", 12, new Point(25000, 10000), 200, 36);
+        groups.Add(above);
+        groups.Add(colliding);
+        groups.Add(isolatedTilted);
+
+        var levelled = TiltedOverlap.Level(groups);
+
+        Assert.Null(levelled[^2].Tilt);
+        Assert.NotNull(levelled[^1].Tilt);
+    }
+
     private static OcrTextBlock Level(string text, double x, double y, double width, double height) =>
         new(text, new Rect(x, y, width, height), LayoutBounds: new Rect(x, y, width, height));
 

@@ -46,7 +46,17 @@ internal static class TiltedOverlap
         if (!groups.Any(group => group.Tilt is not null))
             return groups;
 
-        var regions = groups.Select(Region).ToArray();
+        var regions = new Point[groups.Count][];
+        var aabbs = new Rect[groups.Count];
+        var areas = new double[groups.Count];
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var region = Region(groups[i]);
+            regions[i] = region;
+            aabbs[i] = groups[i].Tilt is null ? groups[i].Bounds : BoundingBox(region);
+            areas[i] = Area(region);
+        }
+
         List<OcrTextBlock>? result = null;
         bool changed;
         do
@@ -55,12 +65,18 @@ internal static class TiltedOverlap
             for (var i = 0; i < groups.Count; i++)
             {
                 var current = result?[i] ?? groups[i];
-                if (current.Tilt is null || !Collides(regions, i, Upright(current.Bounds)))
+                if (current.Tilt is null)
+                    continue;
+
+                var upright = Upright(current.Bounds);
+                if (!Collides(regions, aabbs, areas, i, upright, current.Bounds))
                     continue;
 
                 result ??= groups.ToList();
                 result[i] = current with { Tilt = null };
-                regions[i] = Upright(current.Bounds);
+                regions[i] = upright;
+                aabbs[i] = current.Bounds;
+                areas[i] = Area(upright);
                 changed = true;
             }
         }
@@ -73,22 +89,62 @@ internal static class TiltedOverlap
     /// Whether the turned box at <paramref name="index"/> overlaps some other region by more than
     /// <paramref name="upright"/> would, past <see cref="Tolerance"/>.
     /// </summary>
-    private static bool Collides(Point[][] regions, int index, Point[] upright)
+    private static bool Collides(
+        Point[][] regions, Rect[] aabbs, double[] areas, int index, Point[] upright, Rect uprightAabb)
     {
         var turned = regions[index];
-        double turnedArea = Area(turned);
+        var turnedAabb = aabbs[index];
+        double turnedArea = areas[index];
+        if (turnedArea <= 0)
+            return false;
+
         for (var j = 0; j < regions.Length; j++)
         {
             if (j == index) continue;
-            var other = regions[j];
-            double smaller = Math.Min(turnedArea, Area(other));
+
+            // AABB quick-reject: if the bounding boxes of turned and other do not strictly overlap,
+            // Area(Intersection(turned, other)) is 0, so excess = -Area(upright ∩ other) <= 0 < smaller * Tolerance.
+            var otherAabb = aabbs[j];
+            if (!OverlapsStrictly(turnedAabb, otherAabb))
+                continue;
+
+            double smaller = Math.Min(turnedArea, areas[j]);
             if (smaller <= 0) continue;
 
-            double excess = Area(Intersection(turned, other)) - Area(Intersection(upright, other));
-            if (excess > smaller * Tolerance)
+            var other = regions[j];
+            double threshold = smaller * Tolerance;
+            double turnedOverlap = Area(Intersection(turned, other));
+            if (turnedOverlap <= threshold)
+                continue;
+
+            double uprightOverlap = OverlapsStrictly(uprightAabb, otherAabb)
+                ? Area(Intersection(upright, other))
+                : 0;
+            if (turnedOverlap - uprightOverlap > threshold)
                 return true;
         }
         return false;
+    }
+
+    private static bool OverlapsStrictly(Rect a, Rect b) =>
+        !(a.Right <= b.Left || a.Left >= b.Right || a.Bottom <= b.Top || a.Top >= b.Bottom);
+
+    private static Rect BoundingBox(Point[] polygon)
+    {
+        if (polygon.Length == 0)
+            return Rect.Empty;
+
+        double minX = polygon[0].X, maxX = minX;
+        double minY = polygon[0].Y, maxY = minY;
+        for (var i = 1; i < polygon.Length; i++)
+        {
+            var p = polygon[i];
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Y < minY) minY = p.Y;
+            if (p.Y > maxY) maxY = p.Y;
+        }
+        return new Rect(minX, minY, maxX - minX, maxY - minY);
     }
 
     /// <summary>Where a group is drawn: its turned box when it is tilted, its upright box when not.</summary>

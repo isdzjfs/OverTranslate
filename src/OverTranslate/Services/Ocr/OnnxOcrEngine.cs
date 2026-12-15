@@ -71,11 +71,11 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     // shared midpoint keeps the effective glyph height independent from the chosen layout path.
     private const double AutomaticGlyphHeightFromPitch = 1.24;
 
-    // A runtime holds det + cls + rec ONNX sessions plus their CPU memory arenas (hundreds of
-    // MB with the larger ImgResize). This is a tray-resident, occasional-use tool, so we keep
-    // only the active model loaded AND release it after a period of inactivity, returning that
-    // memory to baseline while idle. The next capture transparently reloads the needed model.
-    private static readonly TimeSpan IdleReleaseDelay = TimeSpan.FromMinutes(1);
+    // A runtime holds shared det + per-language rec ONNX sessions (cls.onnx is never loaded because
+    // DoAngle is always false) plus rec's CPU memory arena. This is a tray-resident, occasional-use
+    // tool, so we keep only the active recogniser loaded AND release both det and rec after a period
+    // of inactivity, returning memory to baseline while idle. The next capture transparently reloads.
+    private static readonly TimeSpan DefaultIdleReleaseDelay = TimeSpan.FromMinutes(1);
 
     // Long enough that no real inference could still be running, short enough that a caller stuck
     // behind a wedged one gets an error instead of never returning.
@@ -98,6 +98,14 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     // Admits a bounded number of concurrent inferences; see RecognizeAsync for why it is bounded.
     private readonly SemaphoreSlim _inferenceGate = new(InferenceSlots, InferenceSlots);
     private readonly System.Threading.Timer _idleReleaseTimer;
+    private readonly TimeSpan _idleReleaseDelay;
+    private readonly Func<DetectorModel, TextDetector> _detectorLoader;
+    private readonly Func<string, string, TextRecognizer> _recognizerLoader;
+    // Shared across cjk/korean/cyrillic so language switches keep det.onnx alive and only swap rec.
+    // Guarded by _sync; disposed on idle timeout, ReleaseNow(), Dispose(), or DetectorOverride change.
+    private TextDetector? _detector;
+    private DetectorModel? _detectorSpec;
+    private TextRecognizer? _recognizer;
     private RapidOcrRuntime? _current;
     // Written under _sync; volatile so the UI thread can ask what is loaded without waiting out a
     // load that holds the lock.
@@ -113,16 +121,54 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     private bool _disposed;
     // Suspends the idle release. Guarded by _sync.
     private bool _keepWarm;
+    // Incremented by ReleaseNow() so an in-flight speculative PreloadForCaptureAsync discards its
+    // result instead of repopulating a deliberately released engine. Guarded by _sync.
+    private long _releaseGeneration;
+    private int _detectorLoadCount;
+    private int _recognizerLoadCount;
 
-    public OnnxOcrEngine() =>
+    public OnnxOcrEngine()
+        : this(null, null, null)
+    {
+    }
+
+    /// <summary>
+    /// Test seam allowing deterministic verification of parallel det+rec loading, shared-detector
+    /// retention across language switches, non-blocking <c>_sync</c>, and idle release without
+    /// waiting a full minute.
+    /// </summary>
+    internal OnnxOcrEngine(
+        Func<DetectorModel, TextDetector>? detectorLoader,
+        Func<string, string, TextRecognizer>? recognizerLoader,
+        TimeSpan? idleReleaseDelay)
+    {
+        _detectorLoader = detectorLoader ?? CreateDetector;
+        _recognizerLoader = recognizerLoader ?? CreateRecognizer;
+        _idleReleaseDelay = idleReleaseDelay ?? DefaultIdleReleaseDelay;
         _idleReleaseTimer = new System.Threading.Timer(_ => ReleaseIdleRuntime());
+    }
+
+    internal TextDetector? LoadedDetector
+    {
+        get { lock (_sync) return _detector; }
+    }
+
+    internal int DetectorLoadCount
+    {
+        get { lock (_sync) return _detectorLoadCount; }
+    }
+
+    internal int RecognizerLoadCount
+    {
+        get { lock (_sync) return _recognizerLoadCount; }
+    }
 
     /// <summary>
     /// Holds the loaded model in memory regardless of how long it sits unused.
     /// </summary>
     /// <remarks>
     /// For a realtime session, where the inactivity release is measuring the wrong thing. A watched
-    /// region is idle between lines of dialogue, and a gap over <see cref="IdleReleaseDelay"/> is
+    /// region is idle between lines of dialogue, and a gap over <see cref="DefaultIdleReleaseDelay"/> is
     /// ordinary — a quiet scene, a paused video, a menu nobody is touching. Releasing the model
     /// there means the next line pays to load it again: measured at 575–1027ms against a steady
     /// state of 234ms, all of it inside the poll loop, where it is time the region is not being
@@ -136,14 +182,14 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
             // Nothing re-arms the countdown on its own once the last pass has finished, so leaving
             // the mode has to start it — otherwise the model would sit loaded until the next use.
-            if (!keepWarm && !_disposed && _inUse == 0)
-                _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+            if (!keepWarm && !_disposed && _inUse == 0 && !_loading)
+                _idleReleaseTimer.Change(_idleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
         }
     }
 
     /// <summary>
     /// Hands the loaded model's memory back now, instead of waiting out
-    /// <see cref="IdleReleaseDelay"/>.
+    /// <see cref="DefaultIdleReleaseDelay"/>.
     /// </summary>
     /// <remarks>
     /// For a realtime session being paused: the user has said they are done watching for a while,
@@ -162,10 +208,11 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             // Otherwise the release below would be undone by the very next recognition — and a
             // caller asking for the model to go is a caller that has stopped watching the screen.
             _keepWarm = false;
+            _releaseGeneration++;
 
-            if (_disposed || _inUse > 0) return;
+            if (_disposed || _inUse > 0 || _loading) return;
 
-            DisposeCurrentRuntime("asked");
+            DisposeCurrentRuntimeLocked("asked");
         }
     }
 
@@ -200,6 +247,8 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     /// Warms the OCR model for an upcoming screenshot capture without disturbing an active or
     /// keep-warm model for another language (for example, a realtime session). If the requested
     /// model is already loaded, extends its idle deadline so it is not unloaded mid-selection.
+    /// Session creation runs outside <see cref="_sync"/> so slow disk/ORT loading never stalls
+    /// <see cref="SetKeepWarm"/> or <see cref="ReleaseNow"/>.
     /// </summary>
     internal Task PreloadForCaptureAsync(string sourceLanguage)
     {
@@ -214,10 +263,11 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             if (_disposed)
                 return Task.CompletedTask;
 
-            if (_current is not null && _currentModelKey == modelKey)
+            if (!_loading && _current is not null && _currentModelKey == modelKey &&
+                DetectorSpecsEqual(_detectorSpec, ResolveDetectorSpec()))
             {
                 if (!_keepWarm && _inUse == 0)
-                    _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                    _idleReleaseTimer.Change(_idleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
                 return Task.CompletedTask;
             }
 
@@ -227,56 +277,152 @@ internal sealed class OnnxOcrEngine : IOcrEngine
 
         return Task.Run(() =>
         {
+            bool needDetector;
+            DetectorModel desiredDetectorSpec;
+            string recPath;
+            string dictPath;
+            long startReleaseGen;
+
             lock (_sync)
             {
-                if (_disposed || _keepWarm || _inUse > 0)
+                if (_disposed || _keepWarm || _inUse > 0 || _loading)
                     return;
 
-                if (_current is not null && _currentModelKey == modelKey)
+                desiredDetectorSpec = ResolveDetectorSpec();
+                if (_current is not null && _currentModelKey == modelKey &&
+                    DetectorSpecsEqual(_detectorSpec, desiredDetectorSpec))
                 {
-                    _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                    _idleReleaseTimer.Change(_idleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
                     return;
                 }
 
-                DisposeCurrentRuntime("another model asked for");
-                var loadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                (recPath, dictPath) = ResolveRecognizerPaths(modelKey);
+                if (!File.Exists(desiredDetectorSpec.Path) || !File.Exists(recPath) || !File.Exists(dictPath))
+                    return;
+
+                needDetector = _detector is null || !DetectorSpecsEqual(_detectorSpec, desiredDetectorSpec);
+                if (needDetector)
+                    DisposeDetectorLocked("detector changed");
+                DisposeRecognizerLocked("another model asked for");
+
                 _loading = true;
-                try
+                startReleaseGen = _releaseGeneration;
+            }
+
+            var loadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            TextDetector? newDetector = null;
+            TextRecognizer? newRecognizer = null;
+            var ownsLoad = true;
+            try
+            {
+                (newDetector, newRecognizer) = LoadComponentsOutsideLock(
+                    needDetector ? desiredDetectorSpec : null, recPath, dictPath);
+
+                TextRecognizer? toDisposeRecognizer = null;
+                TextDetector? toDisposeDetector = null;
+                lock (_sync)
                 {
-                    _current = CreateRuntime(modelKey);
-                    _currentModelKey = modelKey;
-                }
-                catch (Exception ex)
-                {
-                    Log.Warn(ex, "Loading the OCR model ahead of a capture session failed");
-                    return;
-                }
-                finally
-                {
-                    _loading = false;
+                    if (_disposed || _releaseGeneration != startReleaseGen)
+                    {
+                        toDisposeRecognizer = newRecognizer;
+                        toDisposeDetector = newDetector;
+                        newRecognizer = null;
+                        newDetector = null;
+                        if (!_disposed && _releaseGeneration != startReleaseGen && _inUse == 0)
+                            DisposeCurrentRuntimeLocked("asked");
+                        _loading = false;
+                        ownsLoad = false;
+                        Monitor.PulseAll(_sync);
+                    }
+                    else if (_keepWarm)
+                    {
+                        // A realtime session turned keepWarm on while speculative capture preload
+                        // was loading outside _sync. Discard the speculative recogniser without
+                        // disturbing realtime, while keeping a freshly loaded shared detector.
+                        toDisposeRecognizer = newRecognizer;
+                        newRecognizer = null;
+                        if (newDetector is not null)
+                        {
+                            _detector = newDetector;
+                            _detectorSpec = desiredDetectorSpec;
+                            _detectorLoadCount++;
+                            newDetector = null;
+                        }
+                        _loading = false;
+                        ownsLoad = false;
+                        Monitor.PulseAll(_sync);
+                    }
+                    else
+                    {
+                        if (newDetector is not null)
+                        {
+                            _detector = newDetector;
+                            _detectorSpec = desiredDetectorSpec;
+                            _detectorLoadCount++;
+                            newDetector = null;
+                        }
+
+                        _recognizer = newRecognizer!;
+                        _recognizerLoadCount++;
+                        newRecognizer = null;
+
+                        _current = new RapidOcrRuntime(
+                            modelKey, _detector!, _recognizer, OnnxFastRecognizer.Bind(_recognizer));
+                        _currentModelKey = modelKey;
+                        _loading = false;
+                        ownsLoad = false;
+                        Monitor.PulseAll(_sync);
+
+                        Log.Info("OCR model {Model} loaded in {Ms}ms (det={DetAction}); private bytes {PrivateMB}MB",
+                            modelKey,
+                            (int)System.Diagnostics.Stopwatch.GetElapsedTime(loadStarted).TotalMilliseconds,
+                            needDetector ? "loaded" : "reused",
+                            PrivateMegabytes());
+
+                        _idleReleaseTimer.Change(_idleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                    }
                 }
 
-                Log.Info("OCR model {Model} loaded in {Ms}ms; private bytes {PrivateMB}MB",
-                    modelKey,
-                    (int)System.Diagnostics.Stopwatch.GetElapsedTime(loadStarted).TotalMilliseconds,
-                    PrivateMegabytes());
+                DisposeSafely(toDisposeRecognizer);
+                DisposeSafely(toDisposeDetector);
+            }
+            catch (Exception ex)
+            {
+                DisposeSafely(newRecognizer);
+                DisposeSafely(newDetector);
+                Log.Warn(ex, "Loading the OCR model ahead of a capture session failed");
 
-                _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                if (ownsLoad)
+                {
+                    lock (_sync)
+                    {
+                        _loading = false;
+                        if (!_disposed && _releaseGeneration != startReleaseGen && _inUse == 0)
+                            DisposeCurrentRuntimeLocked("asked");
+                        else if (!_disposed && !_keepWarm && _inUse == 0 && _detector is not null)
+                            _idleReleaseTimer.Change(_idleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                        Monitor.PulseAll(_sync);
+                    }
+                }
             }
         });
     }
 
     internal static TextLine[] RecognizePartImages(
-        TextRecognizer recognizer, SKBitmap[] partImages, bool parallel)
+        TextRecognizer recognizer, SKBitmap[] partImages, bool parallel) =>
+        RecognizePartImages(OnnxFastRecognizer.Bind(recognizer), partImages, parallel);
+
+    internal static TextLine[] RecognizePartImages(
+        in OnnxFastRecognizer.BoundRecognizer bound, SKBitmap[] partImages, bool parallel)
     {
         if (partImages.Length == 0)
             return [];
 
-        var bound = OnnxFastRecognizer.Bind(recognizer);
+        var captured = bound;
         return RecognizePartImages(
             partImages,
-            part => OnnxFastRecognizer.GetTextLine(bound, part),
-            parts => OnnxFastRecognizer.GetTextLines(bound, parts),
+            part => OnnxFastRecognizer.GetTextLine(captured, part),
+            parts => OnnxFastRecognizer.GetTextLines(captured, parts),
             parallel,
             ScreenshotParallelLines);
     }
@@ -542,9 +688,23 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             using var smoothed = PixelArtSmoothing.ForDetection(skBitmap);
             using var frame = CreateDetectorFrame(smoothed ?? skBitmap, maxDetectSize);
 
-            return runtime.Engine.DetectBoxes(frame.Bitmap, frame.Options)
-                .Select(box => (frame.ToSourceBounds(box.BoxPoints), box.Score))
-                .ToList();
+            var detectorInput = PrepareDetectorInputMethod.Invoke(null, new object[] { frame.Bitmap, frame.Options })!;
+            try
+            {
+                var detectorBitmap = (SKBitmap)DetectorInputBitmapField.GetValue(detectorInput)!;
+                var scale = (ScaleParam)DetectorInputScaleField.GetValue(detectorInput)!;
+                var boxes = Detect(runtime.Detector, detectorBitmap, scale, frame.Options) ?? [];
+                foreach (var box in boxes)
+                    MapToOriginalMethod.Invoke(detectorInput, new object[] { box.BoxPoints });
+
+                return boxes
+                    .Select(box => (frame.ToSourceBounds(box.BoxPoints), box.Score))
+                    .ToList();
+            }
+            finally
+            {
+                ((IDisposable)detectorInput).Dispose();
+            }
         }
         finally
         {
@@ -703,7 +863,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     internal sealed class DetectionSession : IDisposable
     {
         private readonly OnnxOcrEngine _owner;
-        private readonly RapidOcr _engine;
+        private readonly RapidOcrRuntime _runtime;
         private readonly string _language;
         private readonly SKBitmap _skBitmap;
         private readonly DetectorFrame _frame;
@@ -736,7 +896,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             _verticalText = verticalText;
             _parallelLines = parallelLines;
             _releasesRuntime = releasesRuntime;
-            _engine = runtime.Engine;
+            _runtime = runtime;
             _language = normalizedLanguage;
             _skBitmap = ConvertToSkBitmap(bitmap);
             // Pixel art is read from a smooth redraw at a fixed number of pixels per block, detected
@@ -751,7 +911,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             _detectorBitmap = (SKBitmap)DetectorInputBitmapField.GetValue(_detectorInput)!;
             var scale = (ScaleParam)DetectorInputScaleField.GetValue(_detectorInput)!;
 
-            var detector = (TextDetector)TextDetectorField.GetValue(_engine)!;
+            var detector = _runtime.Detector;
             // A vertical session keeps the probability map, so VerticalColumnDetection can take apart
             // a box the library merged across columns on artwork; see DetectorProbability. Every
             // other session goes through the library's own call, untouched.
@@ -982,10 +1142,11 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 null, new object[] { _detectorBitmap, cropBoxes })!;
             try
             {
-                // No classifier pass: DoAngle is false on every options set the app builds, and the
-                // library's own 180° rotation is gated on it.
-                var recognizer = (TextRecognizer)TextRecognizerField.GetValue(_engine)!;
-                var lines = RecognizePartImages(recognizer, partImages, _parallelLines);
+                // No classifier pass: DoAngle is false on every options set the app builds, and
+                // cls.onnx is never loaded.
+                var recognizer = _runtime.Recognizer;
+                var boundRecognizer = _runtime.BoundRecognizer;
+                var lines = RecognizePartImages(boundRecognizer, partImages, _parallelLines);
 
                 int[]? originalIndexByChosen = null;
                 if (originals.Count > 0)
@@ -1102,7 +1263,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                     {
                         var again = SmallKanaReread.RereadParts(
                             recognizer, partImages, rereadPartIndices,
-                            padded => RecognizePartImages(recognizer, padded, _parallelLines),
+                            padded => RecognizePartImages(boundRecognizer, padded, _parallelLines),
                             parallelPadding: _parallelLines);
                         rereads = new TextLine?[survivors.Count];
                         for (var k = 0; k < survivorIndices!.Count; k++)
@@ -1385,15 +1546,6 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         typeof(RapidOcr).Assembly.GetType("RapidOcrNet.OcrUtils")!
             .GetMethod("GetPartImages", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!;
 
-    private static readonly FieldInfo TextRecognizerField =
-        typeof(RapidOcr).GetField("_textRecognizer", BindingFlags.NonPublic | BindingFlags.Instance)!;
-
-    private static readonly FieldInfo TextDetectorField =
-        typeof(RapidOcr).GetField("_textDetector", BindingFlags.NonPublic | BindingFlags.Instance)!;
-
-    private static readonly FieldInfo TextClassifierField =
-        typeof(RapidOcr).GetField("_textClassifier", BindingFlags.NonPublic | BindingFlags.Instance)!;
-
     private static readonly Type DetectorInputType =
         typeof(RapidOcr).Assembly.GetType("RapidOcrNet.RapidOcr+DetectorInput")!;
 
@@ -1407,67 +1559,145 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         DetectorInputType.GetMethod("MapToOriginal", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!;
 
     // Selects (loading if necessary) the runtime for the language and registers an in-use
-    // reference under _sync. Every successful call MUST be paired with a ReleaseRuntime().
+    // reference under _sync. Session creation runs OUTSIDE _sync with single-flight coalescing
+    // so slow disk/ORT loading never stalls SetKeepWarm/ReleaseNow or duplicates loads.
+    // Every successful call MUST be paired with a ReleaseRuntime().
     private RapidOcrRuntime AcquireRuntime(string language)
     {
         var modelKey = GetModelKeyForLanguage(language);
-        lock (_sync)
+        var deadline = System.Diagnostics.Stopwatch.GetTimestamp()
+            + (long)(ModelSwapDrainTimeout.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+
+        while (true)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            bool needDetector;
+            DetectorModel desiredDetectorSpec;
+            string recPath;
+            string dictPath;
+            long startReleaseGen;
 
-            if (_current is not null && _currentModelKey == modelKey)
+            lock (_sync)
             {
-                _inUse++;
-                return _current;
-            }
-
-            // A different model is requested, and swapping is only safe once no Detect is running
-            // against the current runtime. With concurrent inference this is genuinely reachable —
-            // a realtime session watching English while a screenshot is translated from Korean — so
-            // wait the others out rather than failing the pass. The timeout is a backstop: it means
-            // an inference has been running far longer than any real one does, and hanging here
-            // would take the caller's whole session with it.
-            while (_inUse > 0)
-            {
-                if (!Monitor.Wait(_sync, ModelSwapDrainTimeout))
-                    throw new InvalidOperationException(LocalizationService.Get("S.Error.OcrSwapTimeout"));
-
                 ObjectDisposedException.ThrowIf(_disposed, this);
 
-                // Whoever we were waiting for may have loaded the model we wanted in the meantime.
-                if (_current is not null && _currentModelKey == modelKey)
+                desiredDetectorSpec = ResolveDetectorSpec();
+                if (!_loading && _current is not null && _currentModelKey == modelKey &&
+                    DetectorSpecsEqual(_detectorSpec, desiredDetectorSpec))
                 {
                     _inUse++;
                     return _current;
                 }
+
+                // Wait while another inference is active against a different model OR another load
+                // is already in flight (coalescing onto same-model loads and draining swaps).
+                if (_inUse > 0 || _loading)
+                {
+                    var remainingMs = RemainingMilliseconds(deadline);
+                    if (remainingMs <= 0)
+                        throw new InvalidOperationException(LocalizationService.Get("S.Error.OcrSwapTimeout"));
+
+                    if (!Monitor.Wait(_sync, remainingMs) && RemainingMilliseconds(deadline) <= 0)
+                        throw new InvalidOperationException(LocalizationService.Get("S.Error.OcrSwapTimeout"));
+
+                    continue;
+                }
+
+                (recPath, dictPath) = ResolveRecognizerPaths(modelKey);
+                EnsureModelFile(desiredDetectorSpec.Path);
+                EnsureModelFile(recPath);
+                EnsureModelFile(dictPath);
+
+                // Retain the shared detector across language switches (cjk <-> korean <-> cyrillic),
+                // releasing only the previous recogniser's arena before loading the next one.
+                needDetector = _detector is null || !DetectorSpecsEqual(_detectorSpec, desiredDetectorSpec);
+                if (needDetector)
+                    DisposeDetectorLocked("detector changed");
+                DisposeRecognizerLocked("another model asked for");
+
+                _loading = true;
+                startReleaseGen = _releaseGeneration;
             }
 
-            // Release the previous model's sessions/arenas before loading the next one.
-            // Clear the fields first so a failed load doesn't leave a disposed runtime cached.
-            DisposeCurrentRuntime("another model asked for");
-
-            RapidOcrRuntime runtime;
             var loadStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            _loading = true;
+            TextDetector? newDetector = null;
+            TextRecognizer? newRecognizer = null;
+            var ownsLoad = true;
             try
             {
-                runtime = CreateRuntime(modelKey);
+                (newDetector, newRecognizer) = LoadComponentsOutsideLock(
+                    needDetector ? desiredDetectorSpec : null, recPath, dictPath);
+
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        _loading = false;
+                        ownsLoad = false;
+                        Monitor.PulseAll(_sync);
+                        // Throw into catch so newRecognizer/newDetector are disposed exactly once outside _sync.
+                        ObjectDisposedException.ThrowIf(_disposed, this);
+                    }
+
+                    if (newDetector is not null)
+                    {
+                        _detector = newDetector;
+                        _detectorSpec = desiredDetectorSpec;
+                        _detectorLoadCount++;
+                        newDetector = null;
+                    }
+
+                    _recognizer = newRecognizer!;
+                    _recognizerLoadCount++;
+                    newRecognizer = null;
+
+                    var runtime = new RapidOcrRuntime(
+                        modelKey, _detector!, _recognizer, OnnxFastRecognizer.Bind(_recognizer));
+                    _current = runtime;
+                    _currentModelKey = modelKey;
+                    _inUse++;
+                    _loading = false;
+                    ownsLoad = false;
+                    Monitor.PulseAll(_sync);
+
+                    Log.Info("OCR model {Model} loaded in {Ms}ms (det={DetAction}); private bytes {PrivateMB}MB",
+                        modelKey,
+                        (int)System.Diagnostics.Stopwatch.GetElapsedTime(loadStarted).TotalMilliseconds,
+                        needDetector ? "loaded" : "reused",
+                        PrivateMegabytes());
+
+                    return runtime;
+                }
             }
-            finally
+            catch
             {
-                _loading = false;
+                DisposeSafely(newRecognizer);
+                DisposeSafely(newDetector);
+
+                if (ownsLoad)
+                {
+                    lock (_sync)
+                    {
+                        _loading = false;
+                        if (!_disposed && _releaseGeneration != startReleaseGen && _inUse == 0)
+                            DisposeCurrentRuntimeLocked("asked");
+                        else if (!_disposed && !_keepWarm && _inUse == 0 && _detector is not null)
+                            _idleReleaseTimer.Change(_idleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+                        Monitor.PulseAll(_sync);
+                    }
+                }
+                throw;
             }
-
-            Log.Info("OCR model {Model} loaded in {Ms}ms; private bytes {PrivateMB}MB",
-                modelKey,
-                (int)System.Diagnostics.Stopwatch.GetElapsedTime(loadStarted).TotalMilliseconds,
-                PrivateMegabytes());
-
-            _current = runtime;
-            _currentModelKey = modelKey;
-            _inUse++;
-            return runtime;
         }
+    }
+
+    private static int RemainingMilliseconds(long deadlineTimestamp)
+    {
+        var remainingTicks = deadlineTimestamp - System.Diagnostics.Stopwatch.GetTimestamp();
+        if (remainingTicks <= 0)
+            return 0;
+
+        var ms = remainingTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        return Math.Max(1, (int)Math.Ceiling(ms));
     }
 
     // Releases the in-use reference taken by AcquireRuntime. Once no Detect is in flight, the
@@ -1487,8 +1717,8 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             if (_disposed || _keepWarm)
                 return;
 
-            if (_inUse == 0)
-                _idleReleaseTimer.Change(IdleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
+            if (_inUse == 0 && !_loading)
+                _idleReleaseTimer.Change(_idleReleaseDelay, System.Threading.Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -1496,41 +1726,79 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     {
         lock (_sync)
         {
-            // Skip disposal if we are gone, a session is holding the model open, or a Detect is
-            // still running against the runtime. A timer callback that
+            // Skip disposal if we are gone, a session is holding the model open, a load is in
+            // flight, or a Detect is still running against the runtime. A timer callback that
             // was queued before a later Change() still fires; these checks are what make a stale
             // callback benign — including one queued before SetKeepWarm was turned on.
-            if (_disposed || _keepWarm || _inUse > 0)
+            if (_disposed || _keepWarm || _inUse > 0 || _loading)
                 return;
 
-            DisposeCurrentRuntime("idle");
+            DisposeCurrentRuntimeLocked("idle");
         }
     }
 
     // Callers hold _sync and have already established that nothing is running against the runtime.
-    private void DisposeCurrentRuntime(string reason)
+    private void DisposeCurrentRuntimeLocked(string reason)
     {
-        if (_current is null) return;
+        var hadAny = _current is not null || _recognizer is not null || _detector is not null;
+        if (!hadAny) return;
 
-        var modelKey = _currentModelKey;
-        try
-        {
-            _current.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Log.Warn(ex, "釋放閒置 OCR 模型時發生例外。");
-        }
-        finally
-        {
-            _current = null;
-            _currentModelKey = null;
-        }
+        var modelKey = _currentModelKey ?? "shared-det";
+        DisposeRecognizerLocked(reason, logRelease: false);
+        DisposeDetectorLocked(reason);
 
         // With the process's private bytes after the release, so a report of memory that stays high
         // can be read against what the model gave back and when.
         Log.Info("OCR model {Model} released ({Reason}); private bytes {PrivateMB}MB",
             modelKey, reason, PrivateMegabytes());
+    }
+
+    private void DisposeRecognizerLocked(string reason, bool logRelease = true)
+    {
+        var modelKey = _currentModelKey;
+        var recognizer = _recognizer;
+        _recognizer = null;
+        _current = null;
+        _currentModelKey = null;
+
+        if (recognizer is null)
+            return;
+
+        DisposeSafely(recognizer);
+        if (logRelease)
+        {
+            Log.Info("OCR recogniser {Model} released ({Reason}); private bytes {PrivateMB}MB",
+                modelKey ?? "unknown", reason, PrivateMegabytes());
+        }
+    }
+
+    private void DisposeDetectorLocked(string reason)
+    {
+        var detector = _detector;
+        _detector = null;
+        _detectorSpec = null;
+        _current = null;
+        _currentModelKey = null;
+
+        if (detector is null)
+            return;
+
+        DisposeSafely(detector);
+    }
+
+    private static void DisposeSafely(IDisposable? resource)
+    {
+        if (resource is null)
+            return;
+
+        try
+        {
+            resource.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn(ex, "釋放閒置 OCR 模型時發生例外。");
+        }
     }
 
     private static long PrivateMegabytes()
@@ -1624,13 +1892,21 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     /// the two models answer different questions — whether text was found at all, and whether it
     /// was read correctly — and moving both at once makes neither answer attributable.
     /// </remarks>
-    private static RapidOcrRuntime CreateRuntime(string modelName)
+    private static DetectorModel ResolveDetectorSpec()
     {
-        var sharedPath = Path.Combine(ModelRoot, "shared");
-        var modelPath = Path.Combine(ModelRoot, modelName);
+        var detPath = Path.Combine(ModelRoot, "shared", "det.onnx");
+        return DetectorOverride ?? ShippedDetector(detPath);
+    }
 
-        var detPath = Path.Combine(sharedPath, "det.onnx");
-        var clsPath = Path.Combine(sharedPath, "cls.onnx");
+    private static bool DetectorSpecsEqual(DetectorModel? a, DetectorModel? b) =>
+        a is not null && b is not null &&
+        string.Equals(a.Path, b.Path, StringComparison.OrdinalIgnoreCase) &&
+        a.Mean.AsSpan().SequenceEqual(b.Mean) &&
+        a.Std.AsSpan().SequenceEqual(b.Std);
+
+    internal static (string RecognizerPath, string DictPath) ResolveRecognizerPaths(string modelName)
+    {
+        var modelPath = Path.Combine(ModelRoot, modelName);
         // A pack reads from its download. Until there is one it can still read from a copy beside the
         // app, which only the tests and the OCR harness have: they carry the Korean model that way so
         // they need no network, and the app's own build leaves it out (see OverTranslate.csproj).
@@ -1639,62 +1915,92 @@ internal sealed class OnnxOcrEngine : IOcrEngine
             && (pack.Store.State == MangaModelState.Ready || !File.Exists(Path.Combine(modelPath, "rec.onnx")));
         var recPath = fromPack ? pack!.PathOf("recognizer") : Path.Combine(modelPath, "rec.onnx");
         var dictPath = fromPack ? pack!.PathOf("dictionary") : Path.Combine(modelPath, "dict.txt");
+        return (recPath, dictPath);
+    }
 
-        EnsureModelFile(detPath);
-        EnsureModelFile(clsPath);
-        EnsureModelFile(recPath);
-        EnsureModelFile(dictPath);
+    /// <summary>
+    /// Loads the detector and/or recogniser outside <see cref="_sync"/>, running both in parallel
+    /// via <see cref="Task.WhenAll"/> on cold start and never loading the unused <c>cls.onnx</c>
+    /// classifier (<c>DoAngle</c> is always <c>false</c>).
+    /// </summary>
+    private (TextDetector? Detector, TextRecognizer Recognizer) LoadComponentsOutsideLock(
+        DetectorModel? detectorToLoad, string recPath, string dictPath)
+    {
+        if (detectorToLoad is null)
+            return (null, _recognizerLoader(recPath, dictPath));
 
-        var detector = DetectorOverride ?? ShippedDetector(detPath);
+        var detTask = Task.Run(() => _detectorLoader(detectorToLoad));
+        var recTask = Task.Run(() => _recognizerLoader(recPath, dictPath));
+        try
+        {
+            Task.WhenAll(detTask, recTask).GetAwaiter().GetResult();
+            return (detTask.Result, recTask.Result);
+        }
+        catch
+        {
+            if (detTask.IsCompletedSuccessfully)
+                DisposeSafely(detTask.Result);
+            if (recTask.IsCompletedSuccessfully)
+                DisposeSafely(recTask.Result);
+            throw;
+        }
+    }
+
+    internal static TextDetector CreateDetector(DetectorModel detector)
+    {
         if (DetectorOverride is not null)
         {
-            EnsureModelFile(detector.Path);
             Log.Info(
                 "ONNX OCR detector overridden: {Path} mean=[{Mean}]",
                 detector.Path,
                 string.Join(",", detector.Mean));
         }
 
-        var engine = new RapidOcr();
+        var textDetector = new TextDetector();
+        using var detectorOptions = CreateDetectorSessionOptions();
+        textDetector.InitModel(detector.Path, detector.Mean, detector.Std, detectorOptions);
+        return textDetector;
+    }
 
-        // The three models one at a time, which is all InitModels does, so that the detector can be
-        // given options of its own (see CreateDetectorSessionOptions). The detector still gets its
-        // normalisation, which only the model-set overload used to carry — the shipped detector is
-        // not from the same family as the library's default. Verified equivalent before that swap:
-        // loaded with the old detector and the ImageNet statistics, a sweep of two frames across all
-        // fifteen sizes reproduced the four-path result line for line.
-        using (var detectorOptions = CreateDetectorSessionOptions())
-            ((TextDetector)TextDetectorField.GetValue(engine)!).InitModel(
-                detector.Path, detector.Mean, detector.Std, detectorOptions);
-        using (var options = RapidOcr.GetDefaultSessionOptions(ThreadCount))
-        {
-            ((TextClassifier)TextClassifierField.GetValue(engine)!).InitModel(clsPath, options);
-            ((TextRecognizer)TextRecognizerField.GetValue(engine)!).InitModel(recPath, dictPath, options);
-        }
-
-        return new RapidOcrRuntime(modelName, engine);
+    internal static TextRecognizer CreateRecognizer(string recPath, string dictPath)
+    {
+        var textRecognizer = new TextRecognizer();
+        using var recognizerOptions = CreateRecognizerSessionOptions();
+        textRecognizer.InitModel(recPath, dictPath, recognizerOptions);
+        return textRecognizer;
     }
 
     /// <summary>
-    /// The library's own defaults for the detector, less the CPU memory arena.
+    /// Detector ONNX session options: <see cref="Microsoft.ML.OnnxRuntime.GraphOptimizationLevel.ORT_ENABLE_ALL"/>
+    /// (enabling CPU NCHWc layout transforms), single inter-op thread under sequential execution,
+    /// <c>session.intra_op.allow_spinning = 0</c>, and CPU memory arena disabled (#437, saving ~500 MB
+    /// after large captures).
     /// </summary>
-    /// <remarks>
-    /// The arena keeps every buffer a pass asked for and hands it to the next pass instead of back
-    /// to the system, so it settles at what the largest image read so far needed and stays there for
-    /// as long as the model is loaded: through the minute before the idle release, and for the whole
-    /// of a realtime session. The detector is the model that sees the whole image, and a screenshot
-    /// is read at close to its native size, so its arena is where nearly all of it went (#437): four
-    /// 1600×1200 pages left about 500 MB there, on top of the models themselves.
-    ///
-    /// Only the detector. It runs once per pass, so asking the system for its buffers each time is
-    /// lost in the pass — the same pages and subtitle regions read no slower, measured side by side.
-    /// The classifier and recogniser run once per line, many times a pass, and without their arenas
-    /// those same reads were 7% slower, for some 150 MB more back.
-    /// </remarks>
-    internal static Microsoft.ML.OnnxRuntime.SessionOptions CreateDetectorSessionOptions()
+    internal static Microsoft.ML.OnnxRuntime.SessionOptions CreateDetectorSessionOptions() =>
+        CreateOptimizedSessionOptions(ThreadCount, enableCpuMemArena: false);
+
+    /// <summary>
+    /// Recogniser ONNX session options: <see cref="Microsoft.ML.OnnxRuntime.GraphOptimizationLevel.ORT_ENABLE_ALL"/>
+    /// (enabling CPU NCHWc layout transforms), <c>InterOpNumThreads = 1</c> under sequential execution,
+    /// <see cref="ThreadCount"/> intra-op threads (capped at <see cref="OcrThreadBudget.MaxThreads"/>),
+    /// <c>session.intra_op.allow_spinning = 0</c> (eliminating spin-wait contention during parallel
+    /// screenshot recognition without regressing single-line realtime), and CPU memory arena enabled.
+    /// </summary>
+    internal static Microsoft.ML.OnnxRuntime.SessionOptions CreateRecognizerSessionOptions() =>
+        CreateOptimizedSessionOptions(ThreadCount, enableCpuMemArena: true);
+
+    internal static Microsoft.ML.OnnxRuntime.SessionOptions CreateOptimizedSessionOptions(
+        int intraOpThreads, bool enableCpuMemArena)
     {
-        var options = RapidOcr.GetDefaultSessionOptions(ThreadCount);
-        options.EnableCpuMemArena = false;
+        var options = new Microsoft.ML.OnnxRuntime.SessionOptions
+        {
+            GraphOptimizationLevel = Microsoft.ML.OnnxRuntime.GraphOptimizationLevel.ORT_ENABLE_ALL,
+            ExecutionMode = Microsoft.ML.OnnxRuntime.ExecutionMode.ORT_SEQUENTIAL,
+            IntraOpNumThreads = intraOpThreads,
+            InterOpNumThreads = 1,
+            EnableCpuMemArena = enableCpuMemArena,
+        };
+        options.AddSessionConfigEntry("session.intra_op.allow_spinning", "0");
         return options;
     }
 
@@ -2773,17 +3079,18 @@ internal sealed class OnnxOcrEngine : IOcrEngine
         {
             _disposed = true;
             _idleReleaseTimer.Dispose();
-            _current?.Dispose();
-            _current = null;
-            _currentModelKey = null;
+            DisposeRecognizerLocked("disposed", logRelease: false);
+            DisposeDetectorLocked("disposed");
+            Monitor.PulseAll(_sync);
         }
 
         // Outside _sync: a waiter released by disposal must not need the lock we are holding.
         _inferenceGate.Dispose();
     }
 
-    internal sealed record RapidOcrRuntime(string ModelName, RapidOcr Engine) : IDisposable
-    {
-        public void Dispose() => Engine.Dispose();
-    }
+    internal sealed record RapidOcrRuntime(
+        string ModelName,
+        TextDetector Detector,
+        TextRecognizer Recognizer,
+        OnnxFastRecognizer.BoundRecognizer BoundRecognizer);
 }

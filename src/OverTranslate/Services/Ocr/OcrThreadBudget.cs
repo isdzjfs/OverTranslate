@@ -40,10 +40,12 @@ internal static class OcrThreadBudget
 
     /// <summary>Maximum concurrent single-line CRNN recognitions for one screenshot pass.</summary>
     /// <remarks>
-    /// RapidOcrNet's <c>GetTextLines</c> runs batches sequentially and pads mixed-width crops to
-    /// the widest line in the batch. Recognising independent crops concurrently on the thread-safe
-    /// ONNX session removes cross-line padding and scales across physical cores; capped at 6 to
-    /// keep the CPU memory arena bounded.
+    /// RapidOcrNet's <c>GetTextLines</c> runs a sequential loop over <c>GetTextLine</c>. Recognising
+    /// independent crops concurrently on the single shared thread-safe ONNX session (configured with
+    /// <c>session.intra_op.allow_spinning = 0</c> to avoid spin-wait contention against its intra-op
+    /// pool) scales across physical cores without duplicating session weights; capped at 6 to keep
+    /// the CPU memory arena bounded (measured on 16T/8C: P=6 achieves best latency ~500 ms at ~290 MB,
+    /// whereas P=8 degrades to ~550 ms and ~555 MB).
     /// </remarks>
     public const int MaxParallelLines = 6;
 
