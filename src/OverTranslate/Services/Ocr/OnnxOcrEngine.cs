@@ -267,8 +267,19 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     }
 
     internal static TextLine[] RecognizePartImages(
-        TextRecognizer recognizer, SKBitmap[] partImages, bool parallel) =>
-        RecognizePartImages(partImages, recognizer.GetTextLine, recognizer.GetTextLines, parallel, ScreenshotParallelLines);
+        TextRecognizer recognizer, SKBitmap[] partImages, bool parallel)
+    {
+        if (partImages.Length == 0)
+            return [];
+
+        var bound = OnnxFastRecognizer.Bind(recognizer);
+        return RecognizePartImages(
+            partImages,
+            part => OnnxFastRecognizer.GetTextLine(bound, part),
+            parts => OnnxFastRecognizer.GetTextLines(bound, parts),
+            parallel,
+            ScreenshotParallelLines);
+    }
 
     internal static TextLine[] RecognizePartImages(
         SKBitmap[] partImages,
@@ -975,17 +986,20 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 // library's own 180° rotation is gated on it.
                 var recognizer = (TextRecognizer)TextRecognizerField.GetValue(_engine)!;
                 var lines = RecognizePartImages(recognizer, partImages, _parallelLines);
-                // Every reading a line can end up with (its own, or the detector's box when a grown
-                // one is not kept) read again with room above and below; merged in below, once the
-                // line's reading is chosen, so the comparisons that choose it see the readings as they
-                // came. Not the halves of a dashed line: they only decide where a ―― goes.
-                var rereads = !_verticalText && SmallKanaReread.AppliesTo(_language)
-                    ? SmallKanaReread.Reread(
-                        recognizer, partImages, lines, chosen.Count + originals.Count,
-                        padded => RecognizePartImages(recognizer, padded, _parallelLines))
-                    : null;
 
-                var textBlocks = new List<TextBlock>(chosen.Count);
+                int[]? originalIndexByChosen = null;
+                if (originals.Count > 0)
+                {
+                    originalIndexByChosen = new int[chosen.Count];
+                    Array.Fill(originalIndexByChosen, -1);
+                    for (var k = 0; k < originals.Count; k++)
+                        originalIndexByChosen[originals[k].Chosen] = k;
+                }
+
+                // Phase 1: HorizontalLineEnds verdict and the library's TextScore (0.5) floor before
+                // SmallKanaReread. Do NOT pre-filter by MinRecognitionConfidence (0.6) here, because
+                // SmallKanaReread.Merge replaces character scores and can lift a 0.58 line to >= 0.60.
+                var survivors = new List<PendingTextBlock>(chosen.Count);
                 for (var i = 0; i < chosen.Count; i++)
                 {
                     var line = lines[i];
@@ -993,7 +1007,7 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                     var box = chosen[i];
                     var scores = line.CharScores;
                     string[]? dashChars = null;
-                    var second = originals.FindIndex(o => o.Chosen == i);
+                    var second = originalIndexByChosen is not null ? originalIndexByChosen[i] : -1;
                     if (second >= 0)
                     {
                         var growth = originals[second].Growth;
@@ -1055,16 +1069,66 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                     if (scores is not { Length: > 0 } || (!KeepEveryReading && scores.Average() < _options.TextScore))
                         continue;
 
+                    survivors.Add(new PendingTextBlock(i, at, box, line, scores, dashChars));
+                }
+
+                // Phase 2: SmallKanaReread only for surviving, non-dashed horizontal lines that have
+                // at least one mergeable small-kana position.
+                TextLine?[]? rereads = null;
+                if (!_verticalText && survivors.Count > 0 && SmallKanaReread.AppliesTo(_language))
+                {
+                    List<int>? survivorIndices = null;
+                    List<int>? rereadPartIndices = null;
+                    for (var s = 0; s < survivors.Count; s++)
+                    {
+                        var pending = survivors[s];
+                        if (pending.DashChars is not null)
+                            continue;
+                        var part = partImages[pending.PartIndex];
+                        if (part.Width < part.Height)
+                            continue;
+                        if (pending.Line.Chars is not { } chars ||
+                            chars.Length != pending.Scores.Length ||
+                            !SmallKanaReread.CanMergeAnySmallKana(chars))
+                            continue;
+
+                        survivorIndices ??= [];
+                        rereadPartIndices ??= [];
+                        survivorIndices.Add(s);
+                        rereadPartIndices.Add(pending.PartIndex);
+                    }
+
+                    if (rereadPartIndices is not null)
+                    {
+                        var again = SmallKanaReread.RereadParts(
+                            recognizer, partImages, rereadPartIndices,
+                            padded => RecognizePartImages(recognizer, padded, _parallelLines),
+                            parallelPadding: _parallelLines);
+                        rereads = new TextLine?[survivors.Count];
+                        for (var k = 0; k < survivorIndices!.Count; k++)
+                            rereads[survivorIndices[k]] = again[k];
+                    }
+                }
+
+                // Phase 3: Merge small-kana rereads, apply inner dashes, and map coordinates to source.
+                var textBlocks = new List<TextBlock>(survivors.Count);
+                for (var s = 0; s < survivors.Count; s++)
+                {
+                    var pending = survivors[s];
+                    var line = pending.Line;
+                    var scores = pending.Scores;
+                    var dashChars = pending.DashChars;
+
                     // The small kana the reading with room saw. Not on a line HorizontalLineEnds put a
                     // ―― on: the two readings no longer line up character for character.
-                    if (dashChars is null && rereads?[at] is { } reread &&
+                    if (dashChars is null && rereads?[s] is { } reread &&
                         SmallKanaReread.Merge(line.Chars, scores, reread.Chars, reread.CharScores) is { } small)
                     {
                         line = new TextLine { Chars = small.Chars, CharScores = small.Scores };
                         scores = small.Scores;
                     }
 
-                    if (halves.TryGetValue(i, out var cut))
+                    if (halves.TryGetValue(pending.ChosenIndex, out var cut))
                     {
                         var read = Enumerable.Range(0, cut.Count)
                             .Select(k => (string.Concat(lines[cut.At + 2 * k].Chars ?? []),
@@ -1077,14 +1141,14 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                         }
                     }
 
-                    var points = (SKPointI[])box.BoxPoints.Clone();
+                    var points = (SKPointI[])pending.Box.BoxPoints.Clone();
                     MapToOriginalMethod.Invoke(_detectorInput, new object[] { points });
                     _frame.MapToSource(points);
 
                     textBlocks.Add(new TextBlock
                     {
                         BoxPoints = points,
-                        BoxScore = box.Score,
+                        BoxScore = pending.Box.Score,
                         // Required by the type and ignored downstream: ConvertBlocks builds the text
                         // from Chars, the same as it does for the shipped path.
                         Text = string.Concat(dashChars ?? line.Chars ?? Array.Empty<string>()),
@@ -1108,6 +1172,14 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 foreach (var part in partImages) part.Dispose();
             }
         }
+
+        private readonly record struct PendingTextBlock(
+            int ChosenIndex,
+            int PartIndex,
+            RapidOcrNet.TextBox Box,
+            TextLine Line,
+            float[] Scores,
+            string[]? DashChars);
 
         public void Dispose()
         {
@@ -1261,10 +1333,13 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     /// <summary>The picture resized to the detector's input and normalised as the library does.</summary>
     private static DetectorInputTensor DetectorInput(TextDetector detector, SKBitmap bitmap, ScaleParam scale)
     {
-        using var resized = bitmap.Resize(
-            new SKSizeI(scale.DstWidth, scale.DstHeight), (SKSamplingOptions)NetworkSamplingField.GetValue(null)!);
-        return DetectorInputTensor.From(
-            resized, (float[])DetectorMeanField.GetValue(detector)!, (float[])DetectorNormField.GetValue(detector)!);
+        var mean = (float[])DetectorMeanField.GetValue(detector)!;
+        var norm = (float[])DetectorNormField.GetValue(detector)!;
+        if (scale.DstWidth == bitmap.Width && scale.DstHeight == bitmap.Height)
+            return DetectorInputTensor.From(bitmap, mean, norm);
+
+        using var resized = bitmap.Resize(new SKSizeI(scale.DstWidth, scale.DstHeight), NetworkSampling);
+        return DetectorInputTensor.From(resized, mean, norm);
     }
 
     /// <summary>The detector model run on <paramref name="input"/>, which has to last only this call.</summary>
@@ -1283,6 +1358,9 @@ internal sealed class OnnxOcrEngine : IOcrEngine
     private static readonly FieldInfo NetworkSamplingField =
         typeof(RapidOcr).Assembly.GetType("RapidOcrNet.OcrUtils")!
             .GetField("NetworkSampling", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!;
+
+    private static readonly SKSamplingOptions NetworkSampling =
+        (SKSamplingOptions)NetworkSamplingField.GetValue(null)!;
 
     private static readonly FieldInfo DetectorSessionField =
         typeof(TextDetector).GetField("_dbNet", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -2642,14 +2720,36 @@ internal sealed class OnnxOcrEngine : IOcrEngine
                 throw new InvalidOperationException(LocalizationService.Get("S.Error.OcrImageConvert"));
             }
 
-            // Row by row rather than one block: GDI+ and Skia pad their rows independently, so the
-            // two strides agree only by coincidence.
-            var rowBytes = bitmap.Width * 4;
-            var row = new byte[rowBytes];
-            for (int y = 0; y < bitmap.Height; y++)
+            // Direct native-to-native copy; collapse to a single memcpy when strides are tightly
+            // packed top-down, otherwise copy row by row (handles padding and bottom-up DIBs).
+            unsafe
             {
-                Marshal.Copy(source.Scan0 + y * source.Stride, row, 0, rowBytes);
-                Marshal.Copy(row, 0, destination + y * skBitmap.RowBytes, rowBytes);
+                byte* srcBase = (byte*)source.Scan0;
+                byte* dstBase = (byte*)destination;
+                int height = bitmap.Height;
+                int srcStride = source.Stride;
+                int dstStride = skBitmap.RowBytes;
+                long rowBytes = (long)bitmap.Width * 4;
+
+                if (height > 0 && rowBytes > 0)
+                {
+                    if (srcStride == rowBytes && dstStride == rowBytes)
+                    {
+                        long totalBytes = (long)height * rowBytes;
+                        Buffer.MemoryCopy(srcBase, dstBase, totalBytes, totalBytes);
+                    }
+                    else
+                    {
+                        for (int y = 0; y < height; y++)
+                        {
+                            Buffer.MemoryCopy(
+                                srcBase + (long)y * srcStride,
+                                dstBase + (long)y * dstStride,
+                                rowBytes,
+                                rowBytes);
+                        }
+                    }
+                }
             }
 
             return skBitmap;

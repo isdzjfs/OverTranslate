@@ -65,8 +65,33 @@ internal static class SmallKanaReread
         Enabled && (normalizedLanguage == "JA" || OcrLanguageRouter.UsesAutomaticLayout(normalizedLanguage));
 
     /// <summary>
-    /// The first <paramref name="count"/> horizontal crops whose reading has a full-size kana with a
-    /// small twin, read again with room above and below: at the same index as in
+    /// Whether <paramref name="chars"/> has at least one full-size kana at a position where
+    /// <see cref="Merge"/> could accept its small twin.
+    /// </summary>
+    /// <remarks>
+    /// Mirrors <see cref="Merge"/>'s exact position and predecessor <see cref="Joins"/> rules: when
+    /// this returns false, <see cref="Merge"/> is guaranteed to return null for any second reading,
+    /// so the extra CRNN pass can be skipped with zero change to recognition results.
+    /// </remarks>
+    internal static bool CanMergeAnySmallKana(string[]? chars)
+    {
+        if (chars is null) return false;
+        for (var j = 0; j < chars.Length; j++)
+        {
+            var c = chars[j];
+            if (c is null || c.Length != 1) continue;
+            var at = Large.IndexOf(c[0]);
+            if (at < 0) continue;
+            if (j == 0 || Joins(Small[at], chars[j - 1]))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The first <paramref name="count"/> horizontal crops whose reading has a mergeable full-size
+    /// kana with a small twin, read again with room above and below: at the same index as in
     /// <paramref name="lines"/>, null where a crop was not read again. Null when none was.
     /// </summary>
     /// <remarks>The caller merges with <see cref="Merge"/> once it knows which reading a line keeps:
@@ -79,24 +104,58 @@ internal static class SmallKanaReread
     {
         var picked = new List<int>();
         for (var i = 0; i < count && i < parts.Count && i < lines.Length; i++)
-            if (parts[i].Width >= parts[i].Height && lines[i].Chars is { } chars && chars.Any(HasSmallTwin))
+            if (parts[i].Width >= parts[i].Height && CanMergeAnySmallKana(lines[i].Chars))
                 picked.Add(i);
         if (picked.Count == 0) return null;
 
-        var padded = picked
-            .Select(i => WithMargins(parts[i], Math.Max(1, (int)Math.Round(parts[i].Height * MarginRatio))))
-            .ToArray();
+        var again = RereadParts(recognizer, parts, picked, recognize);
+        var result = new TextLine?[lines.Length];
+        for (var k = 0; k < picked.Count; k++)
+            result[picked[k]] = again[k];
+        return result;
+    }
+
+    /// <summary>
+    /// Pads and re-recognises only the crops at <paramref name="partIndices"/>, which the caller
+    /// has already filtered to surviving, non-dashed horizontal lines passing
+    /// <see cref="CanMergeAnySmallKana"/>.
+    /// </summary>
+    internal static TextLine[] RereadParts(
+        TextRecognizer recognizer,
+        IReadOnlyList<SKBitmap> parts,
+        IReadOnlyList<int> partIndices,
+        Func<SKBitmap[], TextLine[]>? recognize = null,
+        bool parallelPadding = false)
+    {
+        if (partIndices.Count == 0)
+            return [];
+
+        var padded = new SKBitmap[partIndices.Count];
         try
         {
-            var again = recognize is not null ? recognize(padded) : recognizer.GetTextLines(padded);
-            var result = new TextLine?[lines.Length];
-            for (var k = 0; k < picked.Count; k++)
-                result[picked[k]] = again[k];
-            return result;
+            if (parallelPadding && partIndices.Count >= 4)
+            {
+                Parallel.For(0, partIndices.Count, k =>
+                {
+                    var part = parts[partIndices[k]];
+                    padded[k] = WithMargins(part, Math.Max(1, (int)Math.Round(part.Height * MarginRatio)));
+                });
+            }
+            else
+            {
+                for (var k = 0; k < partIndices.Count; k++)
+                {
+                    var part = parts[partIndices[k]];
+                    padded[k] = WithMargins(part, Math.Max(1, (int)Math.Round(part.Height * MarginRatio)));
+                }
+            }
+
+            return recognize is not null ? recognize(padded) : OnnxFastRecognizer.GetTextLines(recognizer, padded);
         }
         finally
         {
-            foreach (var part in padded) part.Dispose();
+            for (var k = 0; k < padded.Length; k++)
+                padded[k]?.Dispose();
         }
     }
 
@@ -141,8 +200,6 @@ internal static class SmallKanaReread
         return chars is null ? null : (chars, scores!);
     }
 
-    private static bool HasSmallTwin(string c) => c.Length == 1 && Large.Contains(c[0]);
-
     /// <summary>
     /// Whether the kana before can take this small kana: ゃ ゅ ょ only join an i-row kana (きゃ, チュ,
     /// and テュ デュ フュ ヴュ in katakana), a small katakana vowel only the pairs loanwords are written
@@ -151,9 +208,9 @@ internal static class SmallKanaReread
     /// <remarks>MEASURED: the one wrong change on the auto-probe corpus was ポップアップ read as
     /// ポップァップ, ァ after プ. A rule of how kana are written, not a word list: it names no word,
     /// and every right change measured passes it.</remarks>
-    private static bool Joins(char small, string before)
+    private static bool Joins(char small, string? before)
     {
-        if (before.Length != 1) return true;
+        if (before is null || before.Length != 1) return true;
         var b = before[0];
         return small switch
         {
@@ -185,24 +242,106 @@ internal static class SmallKanaReread
 
     private static SKColor BackgroundOf(SKBitmap part)
     {
-        var border = new List<SKColor>(2 * (part.Width + part.Height));
-        for (var x = 0; x < part.Width; x++)
+        var width = part.Width;
+        var height = part.Height;
+        if (width <= 0 || height <= 0)
+            return SKColors.Transparent;
+
+        Span<int> histR = stackalloc int[256];
+        Span<int> histG = stackalloc int[256];
+        Span<int> histB = stackalloc int[256];
+        var total = 2 * (width + height);
+
+        if (part.ColorType == SKColorType.Bgra8888 && part.BytesPerPixel == 4)
         {
-            border.Add(part.GetPixel(x, 0));
-            border.Add(part.GetPixel(x, part.Height - 1));
+            var span = part.GetPixelSpan();
+            var rowBytes = part.RowBytes;
+            var isPremul = part.AlphaType == SKAlphaType.Premul;
+            var bottomRow = (height - 1) * rowBytes;
+
+            for (var x = 0; x < width; x++)
+            {
+                var col = x * 4;
+                AddBgraPixel(part, span, col, x, 0, isPremul, histR, histG, histB);
+                AddBgraPixel(part, span, bottomRow + col, x, height - 1, isPremul, histR, histG, histB);
+            }
+
+            var rightCol = (width - 1) * 4;
+            for (var y = 0; y < height; y++)
+            {
+                var row = y * rowBytes;
+                AddBgraPixel(part, span, row, 0, y, isPremul, histR, histG, histB);
+                AddBgraPixel(part, span, row + rightCol, width - 1, y, isPremul, histR, histG, histB);
+            }
         }
-        for (var y = 0; y < part.Height; y++)
+        else
         {
-            border.Add(part.GetPixel(0, y));
-            border.Add(part.GetPixel(part.Width - 1, y));
+            for (var x = 0; x < width; x++)
+            {
+                var top = part.GetPixel(x, 0);
+                histR[top.Red]++;
+                histG[top.Green]++;
+                histB[top.Blue]++;
+                var bottom = part.GetPixel(x, height - 1);
+                histR[bottom.Red]++;
+                histG[bottom.Green]++;
+                histB[bottom.Blue]++;
+            }
+
+            for (var y = 0; y < height; y++)
+            {
+                var left = part.GetPixel(0, y);
+                histR[left.Red]++;
+                histG[left.Green]++;
+                histB[left.Blue]++;
+                var right = part.GetPixel(width - 1, y);
+                histR[right.Red]++;
+                histG[right.Green]++;
+                histB[right.Blue]++;
+            }
         }
 
-        byte Median(Func<SKColor, byte> channel)
+        var target = total / 2;
+        return new SKColor(
+            MedianFromHistogram(histR, target),
+            MedianFromHistogram(histG, target),
+            MedianFromHistogram(histB, target));
+    }
+
+    private static void AddBgraPixel(
+        SKBitmap part,
+        ReadOnlySpan<byte> span,
+        int offset,
+        int x,
+        int y,
+        bool isPremul,
+        Span<int> histR,
+        Span<int> histG,
+        Span<int> histB)
+    {
+        if (!isPremul || span[offset + 3] == 255)
         {
-            var values = border.Select(channel).OrderBy(v => v).ToList();
-            return values[values.Count / 2];
+            histB[span[offset]]++;
+            histG[span[offset + 1]]++;
+            histR[span[offset + 2]]++;
+            return;
         }
 
-        return new SKColor(Median(c => c.Red), Median(c => c.Green), Median(c => c.Blue));
+        var c = part.GetPixel(x, y);
+        histR[c.Red]++;
+        histG[c.Green]++;
+        histB[c.Blue]++;
+    }
+
+    private static byte MedianFromHistogram(ReadOnlySpan<int> hist, int targetIndex)
+    {
+        var count = 0;
+        for (var v = 0; v < 256; v++)
+        {
+            count += hist[v];
+            if (count > targetIndex)
+                return (byte)v;
+        }
+        return 255;
     }
 }
