@@ -7,7 +7,7 @@
         Topmost="True"
         ShowInTaskbar="False"
         IsHitTestVisible="False">
-    <Grid>
+    <Grid x:Name="LayerRoot">
         <!-- Every layer here says it cannot be hit, and the window itself says so too. Only the
              drawing surface below ever takes it back, and only while 標記 is on: without these the
              bubbles — which do have backgrounds — would swallow the pointer the moment the window
@@ -65,7 +65,11 @@
                      Fill="#1FFFFFFF"/>
         </Canvas>
 
-        <!-- Processing indicator — separate layer so it's always above bubbles -->
+        <!-- Processing indicator — separate layer so it's always above bubbles. Shown by the capture
+             window rather than here — see CaptureHostedLayers; its spinner animates at 60 fps and
+             this transparent window cannot afford whole-desktop layered readbacks during OCR/translation.
+             Animation is started and stopped explicitly in code-behind so TimeManager ticks zero times
+             while hidden. -->
         <Canvas x:Name="IndicatorCanvas" IsHitTestVisible="False">
             <Border x:Name="ProcessingBorder"
                     Background="{DynamicResource AppCardBg}"
@@ -85,20 +89,8 @@
                                   Data="M 8,0 A 8,8 0 1 1 0,8 L 2.2,8 A 5.8,5.8 0 1 0 8,2.2 Z"
                                   RenderTransformOrigin="0.5,0.5">
                                 <Path.RenderTransform>
-                                    <RotateTransform/>
+                                    <RotateTransform x:Name="ProcessingSpinnerRotate"/>
                                 </Path.RenderTransform>
-                                <Path.Triggers>
-                                    <EventTrigger RoutedEvent="Path.Loaded">
-                                        <BeginStoryboard>
-                                            <Storyboard RepeatBehavior="Forever">
-                                                <DoubleAnimation Storyboard.TargetProperty="RenderTransform.Angle"
-                                                                 From="0"
-                                                                 To="360"
-                                                                 Duration="0:0:0.9"/>
-                                            </Storyboard>
-                                        </BeginStoryboard>
-                                    </EventTrigger>
-                                </Path.Triggers>
                             </Path>
                         </Viewbox>
                     </Border>

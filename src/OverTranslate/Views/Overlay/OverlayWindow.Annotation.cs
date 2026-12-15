@@ -727,17 +727,17 @@ public partial class OverlayWindow
     /// putting the marks under the selection tint caused. They cost nothing to move — they change
     /// when a translation arrives, not while a rub is going on.
     ///
-    /// The stroke being drawn and the eraser ring go across because they are what follows the
-    /// pointer, and repainting anything at all in a transparent window costs a whole-desktop
-    /// upload — which is charged per mouse move whether or not the move did any work. The ring is
-    /// the plainest case: it made the whole screen stutter the moment the eraser was picked up,
-    /// before a rub had even started. Nothing that moves is left behind now; what stays in that
-    /// window is the input surface, which is a fixed rectangle, and the indicator.
+    /// The stroke being drawn, the eraser ring, and the processing indicator go across because they
+    /// animate or follow the pointer, and repainting anything at all in a transparent window costs a
+    /// whole-desktop upload — which is charged on every frame or mouse move whether or not it did any
+    /// work. The ring is one case; the 60 fps processing spinner with its 30 px shadow is another,
+    /// firing throughout OCR and translation wait. Nothing that animates or moves is left behind now;
+    /// what stays in that window is the fixed input surface and the static OCR debug boxes.
     ///
-    /// Both stay out of the saved picture exactly as they did before the move — the ring because
-    /// RenderOverlayForSelection names the layers it draws and the ring is not one of them, the wet
-    /// stroke because by the time anything is saved it has been baked into the marks and taken off
-    /// its canvas again.
+    /// They stay out of the saved picture exactly as they did before the move — the ring and the
+    /// indicator because RenderOverlayForSelection names the layers it draws and neither is one of
+    /// them, the wet stroke because by the time anything is saved it has been baked into the marks
+    /// and taken off its canvas again.
     /// </remarks>
     public IReadOnlyList<UIElement> CaptureHostedLayers
     {
@@ -746,7 +746,44 @@ public partial class OverlayWindow
             if (!_inkClip.Children.Contains(_ink.Element)) _inkClip.Children.Add(_ink.Element);
             return [
                 BubbleBackgroundCanvas, BubbleTextCanvas, _inkClip, AnnotationCanvas,
-                AnnotationCursorCanvas];
+                AnnotationCursorCanvas, IndicatorCanvas];
+        }
+    }
+
+    /// <summary>
+    /// Detaches hosted layers from any external host panel and restores this window's own XAML
+    /// layers back onto <c>LayerRoot</c> in their original stacking order for standalone display.
+    /// </summary>
+    internal void ReattachHostedLayers()
+    {
+        if (_inkClip.Parent is System.Windows.Controls.Panel inkHost)
+            inkHost.Children.Remove(_inkClip);
+
+        UIElement[] localOrder =
+        [
+            BubbleBackgroundCanvas,
+            DebugCanvas,
+            BubbleTextCanvas,
+            AnnotationInputCanvas,
+            AnnotationCanvas,
+            AnnotationCursorCanvas,
+            IndicatorCanvas,
+        ];
+
+        bool alreadyInOrder = LayerRoot.Children.Count == localOrder.Length;
+        if (alreadyInOrder)
+        {
+            for (int i = 0; i < localOrder.Length; i++)
+                if (!ReferenceEquals(LayerRoot.Children[i], localOrder[i])) { alreadyInOrder = false; break; }
+        }
+        if (alreadyInOrder) return;
+
+        LayerRoot.Children.Clear();
+        foreach (var layer in localOrder)
+        {
+            if (layer is FrameworkElement { Parent: System.Windows.Controls.Panel owner })
+                owner.Children.Remove(layer);
+            LayerRoot.Children.Add(layer);
         }
     }
 

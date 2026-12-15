@@ -96,6 +96,7 @@ public partial class ScreenCaptureWindow : Window
 
         Closed += (_, _) =>
         {
+            OverlayContentHost.Children.Clear();
             _selectionTcs.TrySetResult(false);
             CroppedBitmap?.Dispose();
             CroppedBitmap = null;
@@ -557,17 +558,20 @@ public partial class ScreenCaptureWindow : Window
     /// somewhere opaque to be drawn. Both windows are pinned to the same physical bounds, so a point
     /// means the same thing in either and nothing needs converting on the way across.
     /// </remarks>
-    public void ShowOverlayContent(IReadOnlyList<UIElement> layers)
+    public void ShowOverlayContent(IReadOnlyList<UIElement> layers) =>
+        MountOverlayContent(OverlayContentHost, layers);
+
+    internal static void MountOverlayContent(System.Windows.Controls.Panel host, IReadOnlyList<UIElement> layers)
     {
-        bool same = OverlayContentHost.Children.Count == layers.Count;
+        bool same = host.Children.Count == layers.Count;
         if (same)
         {
             for (int i = 0; i < layers.Count; i++)
-                if (!ReferenceEquals(OverlayContentHost.Children[i], layers[i])) { same = false; break; }
+                if (!ReferenceEquals(host.Children[i], layers[i])) { same = false; break; }
         }
         if (same) return;
 
-        OverlayContentHost.Children.Clear();
+        host.Children.Clear();
 
         foreach (var layer in layers)
         {
@@ -576,7 +580,7 @@ public partial class ScreenCaptureWindow : Window
             // so Panel here has to say which one it means.
             if (layer is FrameworkElement { Parent: System.Windows.Controls.Panel owner })
                 owner.Children.Remove(layer);
-            OverlayContentHost.Children.Add(layer);
+            host.Children.Add(layer);
         }
     }
 

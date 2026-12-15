@@ -30,20 +30,54 @@ internal sealed class WrappedTextMeasure
         TextTrimming = TextTrimming.None,
     };
 
+    private bool _initialized;
+    private string? _lastText;
+    private System.Windows.Media.FontFamily? _lastFontFamily;
+    private System.Windows.FontStyle _lastStyle;
+    private FontWeight _lastWeight;
+    private FontStretch _lastStretch;
+    private double _lastFontSize;
+    private double _lastLineHeight = double.NaN;
+    private System.Windows.FlowDirection _lastFlowDirection;
+
     /// <param name="lineHeight">The drawn TextBlock's own LineHeight, or NaN for the font's.</param>
     public System.Windows.Size Measure(
         string text, Typeface typeface, double fontSize, double width,
         double lineHeight = double.NaN,
         System.Windows.FlowDirection flowDirection = System.Windows.FlowDirection.LeftToRight)
     {
-        _block.Text = text;
-        _block.FontFamily = typeface.FontFamily;
-        _block.FontStyle = typeface.Style;
-        _block.FontWeight = typeface.Weight;
-        _block.FontStretch = typeface.Stretch;
-        _block.FontSize = fontSize;
-        _block.LineHeight = lineHeight;
-        _block.FlowDirection = flowDirection;
+        if (!_initialized)
+        {
+            _initialized = true;
+            _block.Text = _lastText = text;
+            _block.FontFamily = _lastFontFamily = typeface.FontFamily;
+            _block.FontStyle = _lastStyle = typeface.Style;
+            _block.FontWeight = _lastWeight = typeface.Weight;
+            _block.FontStretch = _lastStretch = typeface.Stretch;
+            _block.FontSize = _lastFontSize = fontSize;
+            _block.LineHeight = _lastLineHeight = lineHeight;
+            _block.FlowDirection = _lastFlowDirection = flowDirection;
+        }
+        else
+        {
+            if (!string.Equals(_lastText, text, StringComparison.Ordinal))
+                _block.Text = _lastText = text;
+            if (!Equals(_lastFontFamily, typeface.FontFamily))
+                _block.FontFamily = _lastFontFamily = typeface.FontFamily;
+            if (_lastStyle != typeface.Style)
+                _block.FontStyle = _lastStyle = typeface.Style;
+            if (_lastWeight != typeface.Weight)
+                _block.FontWeight = _lastWeight = typeface.Weight;
+            if (_lastStretch != typeface.Stretch)
+                _block.FontStretch = _lastStretch = typeface.Stretch;
+            if (!_lastFontSize.Equals(fontSize))
+                _block.FontSize = _lastFontSize = fontSize;
+            if (!_lastLineHeight.Equals(lineHeight))
+                _block.LineHeight = _lastLineHeight = lineHeight;
+            if (_lastFlowDirection != flowDirection)
+                _block.FlowDirection = _lastFlowDirection = flowDirection;
+        }
+
         _block.Measure(new System.Windows.Size(Math.Max(0, width), double.PositiveInfinity));
         return _block.DesiredSize;
     }

@@ -178,11 +178,15 @@ internal static class AcrossInColumnsLayout
         double tallest = sourceHeight + room.Below;
         double groupHeight = keepSize ? tallest : sourceHeight;
         string[] words = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        string[] uniqueWords = words.Length <= 1 ? words : [.. words.Distinct(StringComparer.Ordinal)];
+        string[]? candidateLongestWords = null;
+        var longestWordCache = new Dictionary<double, double>();
+        var wrappedCache = new Dictionary<(double Size, double Width), Size>();
 
         var found =
             Search(preferredFontSize, readableFontSize, comfortable, groupHeight)
-            ?? Search(preferredFontSize, readableFontSize, widest, groupHeight)
-            ?? Search(preferredFontSize, readableFontSize, widest, tallest)
+            ?? (comfortable < widest ? Search(preferredFontSize, readableFontSize, widest, groupHeight) : null)
+            ?? (groupHeight < tallest ? Search(preferredFontSize, readableFontSize, widest, tallest) : null)
             ?? (words.All(word => word.Length <= OrdinaryWordLength)
                 ? Search(readableFontSize - SizeStep, emergencyFontSize, widest, tallest)
                 : null)
@@ -195,33 +199,127 @@ internal static class AcrossInColumnsLayout
             // Nothing fits: the smallest size, as wide as there is room for (and never narrower than
             // the source, which it has to cover), however tall that is.
             double width = Math.Max(sourceWidth, Math.Min(widest, LongestWord(emergencyFontSize)));
-            fit = (emergencyFontSize, width, measure(text, emergencyFontSize, width).Height);
+            fit = (emergencyFontSize, width, MeasureWrapped(emergencyFontSize, width).Height);
         }
 
         return Place(fit.Size, fit.Width, fit.Height);
 
+        Size MeasureWrapped(double size, double width)
+        {
+            var key = (size, width);
+            if (wrappedCache.TryGetValue(key, out var cached))
+                return cached;
+
+            var measured = measure(text, size, width);
+            wrappedCache[key] = measured;
+            return measured;
+        }
+
         (double Size, double Width, double Height)? Search(
             double from, double to, double maxWidth, double maxHeight, int maxPieces = 1)
         {
-            for (double size = from; size >= to - 0.001; size -= SizeStep)
+            double floor = to - 0.001;
+            if (from < floor) return null;
+
+            int maxStep = (int)Math.Floor((from - floor) / SizeStep);
+            while (from - (maxStep + 1) * SizeStep >= floor) maxStep++;
+            while (maxStep > 0 && from - maxStep * SizeStep < floor) maxStep--;
+
+            double SizeAt(int step) => from - step * SizeStep;
+
+            bool TryStep(int step, out double narrowest, out double atWidestHeight)
             {
-                double narrowest = Math.Max(sourceWidth, LongestWord(size));
+                double size = SizeAt(step);
+                narrowest = Math.Max(sourceWidth, LongestWord(size));
                 if (narrowest > maxWidth)
                 {
                     // How many lines the longest word would take at the widest the room allows.
-                    if (narrowest > maxWidth * maxPieces) continue;
+                    if (narrowest > maxWidth * maxPieces)
+                    {
+                        atWidestHeight = 0;
+                        return false;
+                    }
                     narrowest = Math.Max(sourceWidth, maxWidth);
                 }
 
                 // Height falls as the width grows, so if the widest allowed does not fit, nothing
                 // narrower will — one measurement rules a size out.
-                var atWidest = measure(text, size, maxWidth);
-                if (atWidest.Height > maxHeight) continue;
+                var atWidest = MeasureWrapped(size, maxWidth);
+                if (atWidest.Height > maxHeight)
+                {
+                    atWidestHeight = 0;
+                    return false;
+                }
 
-                return Narrowest(size, narrowest, maxWidth, atWidest.Height, maxHeight);
+                atWidestHeight = atWidest.Height;
+                return true;
             }
 
-            return null;
+            // Fast path: starting size fits immediately.
+            if (TryStep(0, out double startNarrowest, out double startHeight))
+                return Narrowest(SizeAt(0), startNarrowest, maxWidth, startHeight, maxHeight);
+            if (maxStep == 0)
+                return null;
+
+            // Fast rejection: if the smallest size (and its 1-step neighbor) does not fit, nothing
+            // in this pass will.
+            int bestStep;
+            double bestNarrowest;
+            double bestHeight;
+            if (TryStep(maxStep, out bestNarrowest, out bestHeight))
+            {
+                bestStep = maxStep;
+            }
+            else if (maxStep >= 2 && TryStep(maxStep - 1, out bestNarrowest, out bestHeight))
+            {
+                bestStep = maxStep - 1;
+            }
+            else
+            {
+                return null;
+            }
+
+            // Binary search over [1 .. bestStep - 1] for the smallest step (largest font size)
+            // that fits, with a local ±1 step guard against sub-pixel hinting non-monotonicity.
+            while (true)
+            {
+                int lo = 1;
+                int hi = bestStep - 1;
+                while (lo <= hi)
+                {
+                    int mid = lo + ((hi - lo) >> 1);
+                    if (TryStep(mid, out double midNarrowest, out double midHeight))
+                    {
+                        bestStep = mid;
+                        bestNarrowest = midNarrowest;
+                        bestHeight = midHeight;
+                        hi = mid - 1;
+                    }
+                    else
+                    {
+                        lo = mid + 1;
+                    }
+                }
+
+                if (bestStep > 1 && TryStep(bestStep - 1, out double up1Narrowest, out double up1Height))
+                {
+                    bestStep -= 1;
+                    bestNarrowest = up1Narrowest;
+                    bestHeight = up1Height;
+                    continue;
+                }
+                if (bestStep > 2 && TryStep(bestStep - 2, out double up2Narrowest, out double up2Height))
+                {
+                    bestStep -= 2;
+                    bestNarrowest = up2Narrowest;
+                    bestHeight = up2Height;
+                    continue;
+                }
+
+                break;
+            }
+
+            return Narrowest(SizeAt(bestStep), bestNarrowest, maxWidth, bestHeight, maxHeight);
         }
 
         // The narrowest width that still fits, by bisection: the text fills the group's shape rather
@@ -229,13 +327,13 @@ internal static class AcrossInColumnsLayout
         (double Size, double Width, double Height) Narrowest(
             double size, double low, double high, double highHeight, double maxHeight)
         {
-            var atLow = measure(text, size, low);
+            var atLow = MeasureWrapped(size, low);
             if (atLow.Height <= maxHeight) return (size, low, atLow.Height);
 
             while (high - low > 1)
             {
                 double middle = (low + high) / 2;
-                var atMiddle = measure(text, size, middle);
+                var atMiddle = MeasureWrapped(size, middle);
                 if (atMiddle.Height <= maxHeight)
                 {
                     high = middle;
@@ -255,11 +353,53 @@ internal static class AcrossInColumnsLayout
 
         double LongestWord(double size)
         {
+            if (longestWordCache.TryGetValue(size, out double cached))
+                return cached;
+
+            if (uniqueWords.Length == 0)
+            {
+                longestWordCache[size] = 1;
+                return 1;
+            }
+
             double longest = 0;
-            foreach (var word in words)
-                longest = Math.Max(longest, measure(word, size, null).Width);
+            if (candidateLongestWords is null)
+            {
+                if (uniqueWords.Length == 1)
+                {
+                    longest = Math.Max(0, measure(uniqueWords[0], size, null).Width);
+                    candidateLongestWords = uniqueWords;
+                }
+                else
+                {
+                    var widths = new double[uniqueWords.Length];
+                    for (int i = 0; i < uniqueWords.Length; i++)
+                    {
+                        double w = measure(uniqueWords[i], size, null).Width;
+                        widths[i] = w;
+                        longest = Math.Max(longest, w);
+                    }
+
+                    // Keep every word within 20% + 2px of the widest so sub-pixel hinting at other
+                    // sizes cannot overtake an unmeasured word, while pruning short words once across all passes.
+                    double cutoff = longest * 0.80 - 2.0;
+                    var candidates = new List<string>(uniqueWords.Length);
+                    for (int i = 0; i < uniqueWords.Length; i++)
+                        if (!(widths[i] < cutoff))
+                            candidates.Add(uniqueWords[i]);
+                    candidateLongestWords = candidates.Count > 0 ? [.. candidates] : uniqueWords;
+                }
+            }
+            else
+            {
+                foreach (var word in candidateLongestWords)
+                    longest = Math.Max(longest, measure(word, size, null).Width);
+            }
+
             // A pixel of slack so rounding cannot leave the TextBlock a hair narrower than its word.
-            return Math.Ceiling(longest) + 1;
+            double result = Math.Ceiling(longest) + 1;
+            longestWordCache[size] = result;
+            return result;
         }
 
         AcrossInColumnsFit Place(double size, double width, double height)
