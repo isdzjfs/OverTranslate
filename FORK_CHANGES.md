@@ -48,22 +48,23 @@
 - **状态**：长期保留
 - **意图与约束**：
   - 降低 `GoogleChrome`（`translate-pa.googleapis.com/v1/translateHtml`）与 `Google` 标准接口（`translate.googleapis.com/translate_a/t`）空闲断连后的首次截图翻译冷建连耗时，且严格仅对当前选中的 Google 服务发起无正文、无参数、无凭据的 `HEAD` 预热。
-  - 保留中英/混合语言文本的漏译补救能力（含繁转简时 `Google (Web)` 误报 `en` 的边界与多语种并发重译），并为流式读取响应体加上大小与超时上限。
+  - 保留并优化中英/混合语言文本的漏译补救能力（含繁转简时 `Google (Web)` 误报 `en` 边界、技术词元掩码、安全单从句 2-RTT 探针直拼复用与不安全场景 3-RTT 多语种并发重译）；提供仅限单次批次内的原文精确去重（不跨截屏缓存、完整保留 `DetectedLanguage.Vote` 票权与严格单源错误语义），并为流式读取响应体加上大小与超时上限。
 - **关键改动范围**：
   - **后台保活与按需预连**：
     - `src/OverTranslate/Services/GoogleConnectionKeepAlive.cs`：保留 `GoogleChrome` 每 45 秒后台保活；新增带 35 秒冷却与并发去重的 `PreconnectAsync` / `RecordActivity`，按需为当前选中的 `Google`（`translate.googleapis.com/translate_a/t`）或 `GoogleChrome` 发起 3 秒超时的轻量 `HEAD` 预连（非 Google 引擎直接跳过）。
     - `src/OverTranslate/App.xaml.cs`、`src/OverTranslate/Services/TranslationService.cs`、`src/OverTranslate/Views/MainWindow.xaml.cs`：启动/退出管理保活循环；真实翻译成功后刷新活跃时间；自动翻译框选开始及非复用 OCR 开始前异步按需预连。
     - `PRIVACY.md`：披露 `Google (Beta)` 定时保活及 `Google (标准/Beta)` 按需 `HEAD` 预连行为，且不携带用户内容与凭据。
-  - **混排补救与响应体保护**：
+  - **混排补救、批内去重与响应体保护**：
     - `src/OverTranslate.Translation/Google/GoogleChromeTranslator.cs`：开启 `RescuesMixedScript => true`；添加 `Accept: application/json`；改用 `ResponseHeadersRead` 流式读取，限制最大响应 4 MiB（`MaxResponseBytes`）并由链接超时 token 覆盖整个响应体读取过程。
-    - `src/OverTranslate.Translation/MixedScriptText.cs`：修复繁中标签译成简体后 `Google (Web)` 误报 `en` 导致漏触发混排补译的问题。
-    - `src/OverTranslate.Translation/BatchTranslator.cs`：混排补译探测出多个源语种时改用 `Task.WhenAll` 并发重送，并在部分语种失败时保留已成功语种的结果。
+    - `src/OverTranslate.Translation/MixedScriptText.cs`：修复繁中标签译成简体后 `Google (Web)` 误报 `en` 导致漏触发混排补译的问题；在 `LatinClause` 中以 `[GeneratedRegex]` 掩码 URL、Windows/POSIX 路径、CLI 旗标并排除代码标识符以减少技术词元误触；新增 `TrySpliceProbe`，仅在单从句且边界与外文残留均可证明安全时直接复用第 2 轮探针译文跳过第 3 轮请求，其余场景安全回退原有 3-RTT 重译。
+    - `src/OverTranslate.Translation/BatchTranslator.cs`：在分片发送前对同批非空白原文按 `Ordinal` 去重（保留首现顺序与空白原样，无跨截屏缓存），响应后回填全部原下标以保持 `DetectedLanguage.Vote` 权重、`Untranslated` 传播与第 1 节严格单源失败语义；混排补译同步去重共享 `Clause` 探针、优先走单从句 2-RTT 复用，多语种回退第 3 轮时改用 `Task.WhenAll` 并发重送并在部分语种失败时保留已成功结果。
 - **对应测试**：
   - `src/OverTranslate.Tests/GoogleConnectionKeepAliveTests.cs`
   - `src/OverTranslate.Tests/GoogleTranslateHtmlProviderTests.cs`
   - `src/OverTranslate.Tests/MixedScriptRescueTests.cs`
+  - `src/OverTranslate.Tests/BatchDedupTests.cs`
 - **合并策略**：
-  - 若上游修改了 `GoogleChromeTranslator` / `GoogleWebTranslator` 端点地址、请求协议或混排补译逻辑，需同步更新 `GoogleConnectionKeepAlive` 端点地址并评估融合；继续保留双谷歌按需预连、响应体积/超时保护与严格单源原则。
+  - 若上游修改了 `GoogleChromeTranslator` / `GoogleWebTranslator` 端点地址、请求协议、批处理或混排补译逻辑，需同步更新 `GoogleConnectionKeepAlive` 端点地址并评估融合；继续保留双谷歌按需预连、安全 2-RTT 探针复用、批内精确去重、响应体积/超时保护与严格单源原则。
 
 ---
 
@@ -74,11 +75,15 @@
   - 缩短截图翻译端到端等待时间（涵盖框选开窗、ONNX 识别、背景修复与源文本取色、浮层排版与底板模糊、以及重译复用），同时保持与上游等价的识别、翻译与视觉结果，不侵入实时翻译的保守 CPU 预算、空闲内存回收与修复颗粒纹理策略。
   - 严格遵守性能与准确率红线：ONNX 识别保持零精度退化与无外部张量依赖；`SmallKanaReread` 不提前滤除 `<0.6` 置信度；背景修复不合并双遍 `Hats`、保留 `Card()` / `FromRepaired` 契约与 `Bgra32` 羽化精度；仅通过不可变像素快照并发取色与修复，避免对同一 `Bitmap` 并发 `LockBits`；补齐端到端细粒度耗时日志以便排查慢阶段。
 - **关键改动范围**：
-  - **通用 ONNX 识别管线**：
-    - `src/OverTranslate/Services/Ocr/OcrThreadBudget.cs`：新增 `ParallelLinesFor(logicalProcessors)`（4 核起并发，上限 6 以控制 ONNX CPU 内存池峰值）。
-    - `src/OverTranslate/Services/Ocr/OnnxFastRecognizer.cs`（新增）、`src/OverTranslate/Services/Ocr/OnnxOcrEngine.cs`：仅在截图路径（`RecognizeAsync`）按最宽框优先（LPT）并发识别，并通过自实现零依赖 SIMD（AVX/SSE）CTC argmax 与 `ArrayPool` 消除 `RapidOcrNet` 每步分配风暴；跳过 1:1 恒等检测重采样与 `unsafe` 拷贝转 `SKBitmap`；实时路径（`TryRecognizeAsync`）保持原有批量串行路径不变。
+  - **通用 ONNX 识别管线、会话生命周期与 OCR 复用/分组**：
+    - `src/OverTranslate/Services/Ocr/OcrThreadBudget.cs`：新增 `ParallelLinesFor(logicalProcessors)`（4 核起并发，上限 6 以控制 ONNX CPU 内存池峰值），并配合单共享 `rec` 会话维持 `IntraOp <= 4` 以避免多行吞吐与实时单行退化。
+    - `src/OverTranslate/Services/Ocr/OnnxFastRecognizer.cs`（新增）、`src/OverTranslate/Services/Ocr/OnnxOcrEngine.cs`：
+      - 仅在截图路径（`RecognizeAsync`）按最宽框优先（LPT）并发识别，并通过自实现零依赖 SIMD（AVX/SSE）CTC argmax 与 `ArrayPool` 消除 `RapidOcrNet` 每步分配风暴；跳过 1:1 恒等检测重采样与 `unsafe` 拷贝转 `SKBitmap`；实时路径（`TryRecognizeAsync`）保持原有批量串行路径不变。
+      - `det` 与 `rec` 会话统一启用 `ORT_ENABLE_ALL`、`ExecutionMode.ORT_SEQUENTIAL`、`InterOpNumThreads = 1` 及 `session.intra_op.allow_spinning = "0"`，保留 `IntraOpNumThreads <= 4`、单共享 `rec` 会话与 `det` 的 `EnableCpuMemArena = false`。
+      - 移除未使用的 `cls.onnx` 方向分类器（`DoAngle = false`），直接托管共享 `TextDetector` 与按语言切换的 `TextRecognizer`；跨语言切换（`cjk` ↔ `korean` ↔ `cyrillic`）时保留共享 `det.onnx`，在空闲超时、`ReleaseNow()` 与 `Dispose()` 时释放全部 `det`/`rec`；冷加载用 `Task.WhenAll` 并行构造 `det` 与 `rec`（含部分失败清理），并将慢加载移出 `lock (_sync)`（单飞合并），避免阻塞 `SetKeepWarm`/`ReleaseNow`。
     - `src/OverTranslate/Services/Ocr/SmallKanaReread.cs`、`src/OverTranslate/Services/Ocr/TextInkMetrics.cs`：将小假名重读移至 `HorizontalLineEnds` / `TextScore` / `dashChars` 之后并增加 `CanMergeAnySmallKana` 剪枝与直方图底色采样；为 `TextInkMetrics` 补齐无损跨脚本守卫与 `unsafe` 像素扫描。
     - `src/OverTranslate/Services/Ocr/OnnxOcrEngine.cs`、`src/OverTranslate/Services/OcrService.cs`、`src/OverTranslate/Views/MainWindow.xaml.cs`：在开启「框选后自动翻译」且打开截屏选区前调用 `PreloadForCaptureAsync` 预加载或续期模型，不驱逐实时翻译保活模型。
+    - `src/OverTranslate/Services/Ocr/CaptureOcrReuse.cs`、`src/OverTranslate/Services/Ocr/OcrTextBlockGrouper.cs`、`src/OverTranslate/Services/Ocr/SpeakerLineStart.cs`、`src/OverTranslate/Services/Ocr/TiltedOverlap.cs`：`CaptureOcrReuse` 扩为单次截屏会话内 8 槽位 LRU 并仅对识别等价的源语言组归一化（`ZH`↔`ZH-HANT`、`FR`/`DE`/`ES`/`IT`/`PT`、`RU`↔`UK`，保持 `JA`/`EN`/`KO`/`AUTO` 独立）；`OcrTextBlockGrouper` 增加惰性 `IsLooselySetProse`、单趟排序列扫描与 `prefixMaxBottom` 二分 Y 轴剪枝；`SpeakerLineStart` 全部正则迁至 `[GeneratedRegex]`；`TiltedOverlap` 增加 AABB/阈值快拒与面积缓存。
   - **背景修复、气泡底板与并发取色**：
     - `src/OverTranslate/Imaging/Inpaint.cs`、`src/OverTranslate/Imaging/Channels.cs`、`src/OverTranslate/Services/Realtime/CpuAdaptiveBackground.cs`、`src/OverTranslate/Services/Realtime/RealtimeCpuBackground.cs`：截图修复关闭无用颗粒合成（`addGrain: false`，实时路径保持 `true`）、`Structured` 非空瓦片并行、`RepairReduced` 裁剪至 `holes` 包围盒、消除交接层多余 `Bitmap.Clone` 改直通 `ImageBuffer`、`PadReplicate` 零填充整行拷贝与 `0.01f` 浮点修正。
     - `src/OverTranslate/Services/PixelWindow.cs`（新增 `CapturedFramePixels`）、`src/OverTranslate/Services/CaptureBackgroundColor.cs`、`src/OverTranslate/Services/TextLayers.cs`、`src/OverTranslate/Services/SourceTextColorSampler.cs`、`src/OverTranslate/Services/CaptureBubbleBackdrop.cs`、`src/OverTranslate/Services/CaptureBackdropReuse.cs`（新增）：单次 `LockBits` 生成不可变 BGR24 快照供背景修复与并行取色共享；`TextLayerReader.Enclosed` BFS 缓冲池化；`CaptureBubbleBackdrop.Plate` 增加线程安全缓存（上限 512）并优化倾斜/平坦度快路径；按与 `CaptureOcrReuse` 相同的键复用 `_lastBackdrop`。
@@ -91,6 +96,9 @@
 - **对应测试**：
   - `src/OverTranslate.Tests/CaptureOcrPerformanceTests.cs`
   - `src/OverTranslate.Tests/OnnxFastRecognizerTests.cs`
+  - `src/OverTranslate.Tests/CaptureOcrReuseTests.cs`
+  - `src/OverTranslate.Tests/SpeakerLineStartGroupingTests.cs`
+  - `src/OverTranslate.Tests/TiltedOverlapTests.cs`
   - `src/OverTranslate.Tests/CaptureBubbleBackdropTests.cs`
   - `src/OverTranslate.Tests/SourceTextColorSamplerTests.cs`
   - `src/OverTranslate.Tests/CaptureBackgroundColorTests.cs`
@@ -211,7 +219,7 @@ git log --first-parent --no-merges --oneline upstream/main..HEAD
 
 ```powershell
 # 先跑定制核心回归测试
-dotnet test src/OverTranslate.slnx --configuration Release --filter "FullyQualifiedName~SelectedProviderRoutingTests|FullyQualifiedName~GoogleConnectionKeepAliveTests|FullyQualifiedName~GoogleTranslateHtmlProviderTests|FullyQualifiedName~CaptureOcrPerformanceTests|FullyQualifiedName~OnnxFastRecognizerTests|FullyQualifiedName~OverlayLayoutPerformanceTests|FullyQualifiedName~CaptureFlowPerformanceTests|FullyQualifiedName~CaptureBubbleBackdropTests|FullyQualifiedName~SourceTextColorSamplerTests|FullyQualifiedName~CaptureBackgroundColorTests|FullyQualifiedName~MixedScriptRescueTests|FullyQualifiedName~CaptureTranslationFontTests|FullyQualifiedName~SettingsParsingTests|FullyQualifiedName~CaptureReframeTests|FullyQualifiedName~DictionaryLookupTests|FullyQualifiedName~EngineProtocolTests|FullyQualifiedName~LookupProtocolTests|FullyQualifiedName~TranslationCancellationTests|FullyQualifiedName~ToolbarLabelPanelTests"
+dotnet test src/OverTranslate.slnx --configuration Release --filter "FullyQualifiedName~SelectedProviderRoutingTests|FullyQualifiedName~GoogleConnectionKeepAliveTests|FullyQualifiedName~GoogleTranslateHtmlProviderTests|FullyQualifiedName~BatchDedupTests|FullyQualifiedName~CaptureOcrPerformanceTests|FullyQualifiedName~OnnxFastRecognizerTests|FullyQualifiedName~CaptureOcrReuseTests|FullyQualifiedName~SpeakerLineStartGroupingTests|FullyQualifiedName~TiltedOverlapTests|FullyQualifiedName~OverlayLayoutPerformanceTests|FullyQualifiedName~CaptureFlowPerformanceTests|FullyQualifiedName~CaptureBubbleBackdropTests|FullyQualifiedName~SourceTextColorSamplerTests|FullyQualifiedName~CaptureBackgroundColorTests|FullyQualifiedName~MixedScriptRescueTests|FullyQualifiedName~CaptureTranslationFontTests|FullyQualifiedName~SettingsParsingTests|FullyQualifiedName~CaptureReframeTests|FullyQualifiedName~DictionaryLookupTests|FullyQualifiedName~EngineProtocolTests|FullyQualifiedName~LookupProtocolTests|FullyQualifiedName~TranslationCancellationTests|FullyQualifiedName~ToolbarLabelPanelTests"
 
 # 再跑完整测试集
 dotnet test src/OverTranslate.slnx --configuration Release
